@@ -1,0 +1,1667 @@
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const D = JSON.parse($('data').textContent);
+  const K = D.const, F = D.files, M = D.meta;
+  const COL = K.CW + K.GAP;
+  // a block is an array: kind, name, status, before span, after span, depth in the file, nesting, +, -, link, edited, parameters
+  const BK = 0, BN = 1, BS = 2, B0 = 3, B1 = 4, A0 = 5, A1 = 6, TD = 7, NE = 8, PL = 9, MI = 10, LF = 11, LB = 12, ED = 13, PA = 14, AU = 15, AP = 16, AI = 17;
+  const KIND = ['function', 'method', 'class', 'imports', 'module-level code', 'file'];
+  const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+  const C = {
+    bg: '#0b0c0e', area: '#101216', areaLine: '#222730', areaText: '#8b949e', band: '#5b6470',
+    plot: '#14171b', plotLit: '#1d2228', far: '#1a1d22', farLit: '#b4bdc8',
+    brick: ['#3b424c', '#3b424c', '#2a3038', '#1f2328', '#262b32', '#2c323a'],
+    dim: ['#2a2f36', '#2a2f36', '#1f2329', '#17191d', '#1b1e23', '#1d2126'],
+    added: '#56b4e9', changed: '#f0e442', removed: '#e69f00', moved: '#009e73', copied: '#cc79a7', risk: '#d55e00',
+    row: 'rgba(255,255,255,.24)', rowAdd: 'rgba(206,236,255,.92)', rowDel: 'rgba(255,190,90,.5)',
+    text: '#c9d1d9', textDim: '#7d8794', ghost: '#59616c',
+  };
+  const rgb = (c) => (c[0] === '#' ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : c.slice(4, -1).split(',').map(Number));
+  const mixCache = new Map();
+  function mix(a, b, t) {
+    const key = a + b + Math.round(t * 20);
+    let hit = mixCache.get(key);
+    if (!hit) {
+      const p = rgb(a), q = rgb(b), u = Math.round(t * 20) / 20;
+      hit = `rgb(${p.map((v, i) => Math.round(v + (q[i] - v) * u)).join(',')})`;
+      mixCache.set(key, hit);
+    }
+    return hit;
+  }
+
+  const S = { view: 'pr', mode: 'after', colours: true, imports: true, marks: false, depth: 3, context: 1, authors: false, only: -1, ai: false, folders: true };
+  const CONTEXT = { pr: 0.3, repo: 1 }; // how strongly each view shows what the change left alone
+  const PEOPLE = D.authors || [];
+  const PALETTE = ['#56b4e9', '#e69f00', '#009e73', '#cc79a7', '#f0e442', '#0072b2', '#d55e00'];
+  const authorColour = (i) => (i >= 0 && i < PALETTE.length ? PALETTE[i] : '#8b949e');
+  const DEPTHS = ['packages', 'files', 'functions', 'lines'];
+  const cam = { s: 1, x: 0, y: 0 };
+  const cv = $('scene'), ctx = cv.getContext('2d');
+  let L = null, unitArea = new Map(), tour = [];
+  let W = 0, Hh = 0, dirty = true, hover = null, sel = null, anim = null, fitS = 1, alpha0 = 1, move = null;
+
+  // ---------------------------------------------------------------- geometry
+
+  // an area is one rectangle; inside it the columns run in rows of a.cpr
+  const LINE = K.H * K.RH + K.ROW_GAP;
+  const colX = (a, c) => a.x + K.PAD + (c % a.cpr) * COL;
+  const colY = (a, c) => a.y + K.AREA_HDR + Math.floor(c / a.cpr) * LINE;
+  const sameRow = (a, c, d) => Math.floor(c / a.cpr) === Math.floor(d / a.cpr);
+
+  // ---------------------------------------------------------------- arrangement
+
+  const STORE = 'prism:view:' + M.repo; // the one saved view of the whole repo: where each package stands, and its notes
+  const BELOW = K.TITLE + 50; // from the bottom of one area to the top of the one under it: room for a name
+  const layouts = Object.values(D.layouts);
+  // one colour per top folder, for its name and for the frame of its packages. A folder keeps its colour
+  // from one pull request to the next: it comes from the folder's name, not from its place in a list.
+  const FOLDER_COLOURS = ['#7aa2f7', '#bb9af7', '#73daca', '#e0af68', '#f7768e', '#9ece6a', '#2ac3de', '#ff9e64', '#c0caf5', '#d7ba7d', '#89ddff', '#f4b8e4'];
+  const folderColour = (() => {
+    const given = new Map(), used = new Set();
+    for (const name of [...new Set(layouts.flatMap((Lx) => Lx.areas.map((a) => a.band)))].sort()) {
+      let hash = 0;
+      for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+      let i = hash % FOLDER_COLOURS.length;
+      for (let tries = 0; used.has(i) && tries < FOLDER_COLOURS.length; tries++) i = (i + 1) % FOLDER_COLOURS.length;
+      used.add(i);
+      given.set(name, FOLDER_COLOURS[i]);
+    }
+    return (band) => given.get(band) || '#8b949e';
+  })();
+  let saved = { places: {}, labels: [] }, undo = [];
+  const OWNER_ROOM = 420; // room above each part of an arrangement for its name
+
+  function shape(a) {
+    // an area's own rectangle: a short one is a single row of columns, a long one folds into rows
+    if (!a.cols) {
+      a.cpr = 1;
+      a.w = Math.max(240, 60 + 62 * a.name.length); // wide enough for its name
+      a.h = K.AREA_HDR + 110;
+      return;
+    }
+    a.cpr = a.cols <= 12 ? a.cols : Math.ceil(Math.sqrt(7 * a.cols));
+    const lines = Math.ceil(a.cols / a.cpr);
+    a.w = 2 * K.PAD + a.cpr * K.CW + (a.cpr - 1) * K.GAP;
+    a.h = K.AREA_HDR + lines * K.H * K.RH + (lines - 1) * K.ROW_GAP + K.PAD;
+  }
+
+  function bounds(Lx) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const a of Lx.areas) {
+      x0 = Math.min(x0, a.x);
+      y0 = Math.min(y0, a.y - K.TITLE);
+      x1 = Math.max(x1, a.x + a.w);
+      y1 = Math.max(y1, a.y + a.h);
+    }
+    for (const note of Lx.labels || []) (x0 = Math.min(x0, note.x)), (y0 = Math.min(y0, note.y - OWNER_ROOM * 0.5));
+    Lx.box = Lx.areas.length ? [x0, y0, x1, y1] : [0, 0, 400, 300];
+  }
+
+  function pack(Lx, partOf, names) {
+    // Masonry: areas in their order, short ones stacked in a column beside a tall one, so space is shared in
+    // proportion. `partOf` parts them: with `names` each part starts on a row of its own under its name,
+    // without names a wider gap parts them.
+    const seq = Lx.areas.map((a, i) => [partOf(a), i, a]).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    const single = K.AREA_HDR + K.H * K.RH + K.PAD, target = 2 * single + K.TITLE + BELOW;
+    const place = (limit, out) => {
+      let x = 0, top = names ? OWNER_ROOM : 0, rowH = 0, widest = 0, stack = null, kind = null;
+      for (const [part, , a] of seq) {
+        const parted = kind !== null && part !== kind;
+        if (names && (parted || kind === null)) {
+          if (parted) (top += rowH + K.AREA_GAP + OWNER_ROOM), (rowH = 0), (x = 0), (stack = null);
+          if (out) out.labels.push({ t: names[part] || '', who: part, x: 0, y: top - OWNER_ROOM * 0.25 });
+        }
+        kind = part;
+        const need = K.TITLE + a.h;
+        if (stack && !parted && stack.h + BELOW - K.TITLE + need <= Math.max(target, rowH) && a.w <= stack.w * 2.5) {
+          if (out) out.at.set(a, [stack.x, top + stack.h + BELOW]);
+          stack.h += BELOW - K.TITLE + need;
+          stack.w = Math.max(stack.w, a.w);
+        } else {
+          if (stack) x = stack.x + stack.w + K.AREA_GAP + (parted && !names ? K.BAND_GAP * 2 : 0);
+          if (x && x + a.w > limit) (x = 0), (top += rowH + K.AREA_GAP), (rowH = 0);
+          if (out) out.at.set(a, [x, top + K.TITLE]);
+          stack = { x, w: a.w, h: need };
+        }
+        rowH = Math.max(rowH, stack.h);
+        widest = Math.max(widest, stack.x + stack.w);
+      }
+      return [widest, top + rowH];
+    };
+    let lo = Math.max(600, ...Lx.areas.map((a) => a.w)), hi = Math.max(lo, Lx.areas.reduce((n, a) => n + a.w + K.AREA_GAP + K.BAND_GAP, 0));
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2, [w, h] = place(mid, null);
+      if (Math.max(w, mid * 0.6) / h < K.ASPECT) lo = mid;
+      else hi = mid;
+    }
+    const out = { at: new Map(), labels: [] };
+    place(hi, out);
+    return out;
+  }
+
+  function build(Lx) {
+    // the default arrangement: by importance, a wider gap between the kinds of code
+    for (const [a, p] of pack(Lx, (a) => a.floor, null).at) (a.home = p), ([a.x, a.y] = p);
+    Lx.labels = [];
+    bounds(Lx);
+  }
+
+  function magnet(a, x, y) {
+    // a dragged area pulls towards its neighbours: edges in line, or the usual gap beside, above or under them
+    const reach = Math.max(K.SNAP, 18 / cam.s);
+    let bx = null, by = null, dx = reach, dy = reach;
+    const x0 = cam.x - a.w, x1 = cam.x + W / cam.s + a.w, y0 = cam.y - a.h, y1 = cam.y + Hh / cam.s + a.h;
+    for (const o of L.areas) {
+      if (o === a || o.x > x1 || o.x + o.w < x0 || o.y > y1 || o.y + o.h < y0) continue;
+      for (const cx of [o.x, o.x + o.w + K.AREA_GAP, o.x - K.AREA_GAP - a.w, o.x + o.w - a.w]) if (Math.abs(cx - x) < dx) (dx = Math.abs(cx - x)), (bx = cx);
+      for (const cy of [o.y, o.y + o.h + BELOW, o.y - BELOW - a.h, o.y + o.h - a.h]) if (Math.abs(cy - y) < dy) (dy = Math.abs(cy - y)), (by = cy);
+    }
+    const snap = (v) => Math.round(v / K.SNAP) * K.SNAP;
+    return { x: bx === null ? snap(x) : bx, y: by === null ? snap(y) : by, gx: bx !== null, gy: by !== null };
+  }
+
+  for (const Lx of layouts) {
+    Lx.byUnit = new Map(Lx.areas.map((a) => [a.unit, a]));
+    for (const a of Lx.areas) {
+      const inside = a.files.map((i) => F[i]), lit = inside.filter((f) => f.st !== '=');
+      a.lit = lit.length;
+      a.plus = lit.reduce((n, f) => n + f.a, 0);
+      a.minus = lit.reduce((n, f) => n + f.d, 0);
+      a.rows = inside.reduce((n, f) => n + f.n, 0);
+      a.fresh = lit.length > 0 && lit.length === inside.length && lit.every((f) => f.st === 'A');
+      const by = new Map();
+      for (const f of inside) if (f.au >= 0) by.set(f.au, (by.get(f.au) || 0) + f.ln);
+      let best = -1, most = 0, all = 0;
+      for (const [who, n] of by) (all += n), n > most && ((most = n), (best = who));
+      a.au = best;
+      a.ap = all ? most / all : 0;
+      a.ai = inside.reduce((n, f) => Math.max(n, f.ai || 0), 0);
+      a.aiShare = inside.reduce((n, f) => n + (f.ai === 2 ? f.n : 0), 0) / Math.max(1, a.rows);
+      shape(a);
+    }
+    build(Lx);
+  }
+
+  function storeMap() {
+    // a served page keeps its view on the server, so it is the same in every browser; a file keeps it in this one
+    if (M.api) {
+      fetch(M.api, { method: 'PUT', body: JSON.stringify(saved) }).catch(() => {});
+      return;
+    }
+    try {
+      localStorage.setItem(STORE, JSON.stringify(saved));
+    } catch (e) {
+      /* a page that cannot store still works */
+    }
+  }
+
+  function takeSaved(kept) {
+    if (kept && kept.places) saved = { places: kept.places, labels: kept.labels || [] };
+    const Lx = D.layouts.repo;
+    if (!Lx) return;
+    for (const a of Lx.areas) if (Array.isArray(saved.places[a.unit])) [a.x, a.y] = saved.places[a.unit];
+    Lx.labels = saved.labels;
+    bounds(Lx);
+  }
+
+  function loadMap() {
+    // the saved view: where the reader, or an arrangement, put each package of the whole repo
+    if (M.api) {
+      fetch(M.api)
+        .then((answer) => answer.json())
+        .then((kept) => {
+          takeSaved(kept);
+          if (S.view === 'repo') fit(true);
+          sync();
+        })
+        .catch(() => {});
+      return;
+    }
+    try {
+      takeSaved(JSON.parse(localStorage.getItem(STORE) || 'null'));
+    } catch (e) {
+      saved = { places: {}, labels: [] };
+    }
+  }
+
+  function persist(key) {
+    // only the whole repo has a saved view; the change is laid out fresh for each pull request
+    const Lx = D.layouts[key];
+    bounds(Lx);
+    dirty = true;
+    if (key !== 'repo') return;
+    saved = { places: {}, labels: Lx.labels };
+    for (const a of Lx.areas) if (a.x !== a.home[0] || a.y !== a.home[1]) saved.places[a.unit] = [a.x, a.y];
+    storeMap();
+  }
+
+  function snapshot(Lx) {
+    return { at: new Map(Lx.areas.map((a) => [a, [a.x, a.y]])), labels: Lx.labels };
+  }
+
+  function arrange(kind) {
+    // a helper: it moves the blocks of this one view into parts. It can be undone, and what it leaves is saved
+    const key = S.view, Lx = D.layouts[key], before = snapshot(Lx);
+    let out = { at: new Map(Lx.areas.map((a) => [a, a.home])), labels: [] };
+    if (kind === 'owner' && PEOPLE.length) {
+      out = pack(Lx, (a) => (a.au >= 0 ? a.au : PEOPLE.length), [...PEOPLE.map((p) => p.name), 'no main author']);
+      S.authors = true;
+    } else if (kind === 'ai') {
+      out = pack(Lx, (a) => 2 - a.ai, ['meets a model: calls one, or carries what it reads', 'one import away from a model', 'everything else']);
+      S.ai = true;
+    }
+    for (const [a, p] of out.at) [a.x, a.y] = p;
+    Lx.labels = out.labels.map((l) => ({ ...l, kind }));
+    undo.push({ key, snap: before });
+    persist(key);
+    fit();
+    sync();
+  }
+
+  function setPlace(key, a, x, y) {
+    a.x = x;
+    a.y = y;
+    persist(key);
+  }
+
+  function undoMove() {
+    const last = undo.pop();
+    if (!last) return;
+    const Lx = D.layouts[last.key];
+    if (last.snap) {
+      // an arrangement is undone as a whole
+      for (const [a, p] of last.snap.at) [a.x, a.y] = p;
+      Lx.labels = last.snap.labels;
+    } else {
+      const a = Lx.byUnit.get(last.unit);
+      (a.x = last.x), (a.y = last.y);
+    }
+    persist(last.key);
+    if (S.view !== last.key) setView(last.key, true);
+    else if (last.snap) fit();
+    sync();
+  }
+
+  function resetMap() {
+    arrange('default');
+  }
+
+  function gaps(a, q0, qEnd, fn) {
+    // the strips between the columns of one file, so a long file can be drawn as one piece
+    const c0 = Math.floor(q0 / K.H), c1 = Math.floor((qEnd - 1) / K.H), s = cam.s;
+    for (let c = c0; c < c1; c++) {
+      if (!sameRow(a, c, c + 1)) continue;
+      const from = c === c0 ? (q0 + K.HDR) % K.H : 0, to = c + 1 === c1 ? ((qEnd - 1) % K.H) + 1 : K.H;
+      if (to > from) fn(X(colX(a, c) + K.CW), Y(colY(a, c) + from * K.RH), K.GAP * s + 1, (to - from) * K.RH * s);
+    }
+  }
+
+  function flow(a, qa, qb, fn) {
+    // flow positions [qa, qb) of an area, as screen rectangles, one per column they cross
+    if (qb <= qa) return;
+    const s = cam.s, c0 = Math.floor(qa / K.H), c1 = Math.floor((qb - 1) / K.H), cw = K.CW * s;
+    for (let c = c0; c <= c1; c++) {
+      const sx = (colX(a, c) - cam.x) * s;
+      if (sx > W || sx + cw < 0) continue;
+      const from = Math.max(qa, c * K.H), to = Math.min(qb, (c + 1) * K.H);
+      const sy = (colY(a, c) + (from - c * K.H) * K.RH - cam.y) * s, sh = (to - from) * K.RH * s;
+      if (sy > Hh || sy + sh < 0) continue;
+      fn(sx, sy, cw, sh, c === c0, c === c1);
+    }
+  }
+
+  function spanOf(b) {
+    // the rows a block takes in the current mode; third value: it is drawn as an outline
+    const st = b[BS];
+    if (S.mode === 'after') {
+      if (b[A0] >= 0) return [b[A0], b[A1], false];
+      if (st === 3 || st === 5) return [b[B0], b[B1], true];
+    } else {
+      if (b[B0] >= 0) return [b[B0], b[B1], false];
+      if (st === 2 || st === 4 || st === 6) return [b[A0], b[A1], true];
+    }
+    return null;
+  }
+
+  function fileBox(a, f, q0) {
+    const qEnd = q0 + K.HDR + f.n, c0 = Math.floor(q0 / K.H), c1 = Math.floor((qEnd - 1) / K.H);
+    if (c0 === c1) return [colX(a, c0), colY(a, c0) + (q0 % K.H) * K.RH, colX(a, c0) + K.CW, colY(a, c0) + ((qEnd - 1) % K.H + 1) * K.RH];
+    let x0 = Infinity, x1 = -Infinity;
+    for (let c = c0; c <= c1; c++) (x0 = Math.min(x0, colX(a, c))), (x1 = Math.max(x1, colX(a, c) + K.CW));
+    return [x0, colY(a, c0), x1, colY(a, c1) + K.H * K.RH];
+  }
+
+  // ---------------------------------------------------------------- drawing
+
+  function statusColour(st) {
+    if (st === 1) return C.changed;
+    if (st === 2) return C.added;
+    if (st === 3) return C.removed;
+    if (st === 4 || st === 5) return C.moved;
+    if (st === 6) return S.marks ? C.copied : C.added;
+    return null;
+  }
+
+  function brickColour(f, b, rows) {
+    const quiet = S.view === 'repo' && f.st === '=';
+    const base = (quiet ? C.dim : C.brick)[b[BK]];
+    if (S.authors) return b[AU] < 0 ? base : mix(base, authorColour(b[AU]), 0.3 + (0.7 * b[AP]) / 100);
+    if (!S.colours) return base;
+    const st = b[BS];
+    if (b[BK] === 5 && st === 1) return base;
+    if (st === 1) return mix(base, C.changed, Math.min(1, 0.1 + 0.9 * (b[PL] + b[MI]) / Math.max(1, rows)));
+    if (S.mode === 'after') return st === 2 || st === 4 || st === 6 ? statusColour(st) : base;
+    return st === 3 || st === 5 ? statusColour(st) : base;
+  }
+
+  function drawArea(a) {
+    const s = cam.s, x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s, block = S.depth === 1 && !a.stub, held = move && move.a === a;
+    let fill = C.area, alpha = a.lit ? 1 : (a.stub ? 0.3 : 0.07) + (a.stub ? 0.7 : 0.93) * S.context;
+    if (block) {
+      // depth "packages": one block per package, as large as its code
+      fill = a.lit ? '#3d444e' : '#1c2025';
+      if (S.authors) {
+        if (a.au >= 0) fill = mix('#2a2f36', authorColour(a.au), 0.3 + 0.6 * a.ap);
+        if (S.only >= 0 && a.au !== S.only) alpha *= 0.25;
+      } else if (S.folders) fill = mix('#1c2025', folderColour(a.band), a.lit ? 0.68 : 0.3);
+      else if (a.lit && S.colours) fill = a.fresh ? C.added : mix('#3d444e', C.changed, Math.min(0.5, 0.05 + (a.plus + a.minus) / Math.max(1, a.rows)));
+    }
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+    if (block && S.ai && a.aiShare > 0) hatch(x, y + h - Math.min(18, h * 0.25), Math.max(6, w * a.aiShare), Math.min(18, h * 0.25), 2);
+    const tone = S.folders ? folderColour(a.band) : null;
+    ctx.strokeStyle = held ? '#ffffff' : block && a.lit ? C.farLit : tone || C.areaLine;
+    ctx.lineWidth = held ? 2 : 1;
+    if (tone && !held && !(block && a.lit)) ctx.globalAlpha = alpha * 0.5;
+    if (a.stub) ctx.setLineDash([4, 4]);
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    ctx.setLineDash([]);
+    if (tone && !a.stub) {
+      // the folder's colour along the top edge of each of its packages
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.fillStyle = tone;
+      ctx.fillRect(x, y, w, Math.max(2, Math.min(5, 10 * s)));
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawGroups(a) {
+    // a sub-folder with several files: a line over its columns, and its name
+    const s = cam.s, cw = K.CW * s;
+    if (cw < 9 || !a.groups.length) return;
+    const fs = Math.min(11, K.AREA_HDR * s * 0.42);
+    ctx.strokeStyle = '#4b535e';
+    ctx.lineWidth = 1;
+    for (const g of a.groups) {
+      for (let c = g.c0; c <= g.c1; ) {
+        const end = Math.min(g.c1, c - (c % a.cpr) + a.cpr - 1);
+        const x0 = X(colX(a, c)), x1 = X(colX(a, end) + K.CW), y = Y(colY(a, c)) - Math.max(2.5, 4 * s);
+        ctx.beginPath();
+        ctx.moveTo(x0, y + 3);
+        ctx.lineTo(x0, y);
+        ctx.lineTo(x1, y);
+        ctx.lineTo(x1, y + 3);
+        ctx.stroke();
+        if (c === g.c0 && fs >= 7.5) {
+          const room = Math.floor((x1 - x0 - 6) / (fs * 0.61)), text = g.name + '/';
+          if (room >= 3) {
+            ctx.font = `${fs}px ${MONO}`;
+            const shown = text.length > room ? text.slice(0, room - 1) + '…' : text;
+            ctx.fillStyle = C.area;
+            ctx.fillRect(x0 + 5, y - fs * 0.6, shown.length * fs * 0.61 + 6, fs * 1.2);
+            ctx.fillStyle = '#9aa3ae';
+            ctx.fillText(shown, x0 + 8, y + fs * 0.34);
+          }
+        }
+        c = end + 1;
+      }
+    }
+  }
+
+  function halo(text, x, y, colour) {
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(8,9,11,.9)';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = colour;
+    ctx.fillText(text, x, y);
+  }
+
+  function drawLabels(seen) {
+    // a package's name stands above its block, in room kept for it; from very far it is laid over the block, like a map
+    const s = cam.s, strip = K.TITLE * s;
+    for (const a of seen) {
+      const x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s;
+      ctx.globalAlpha = a.lit ? 1 : (a.stub ? 0.4 : 0.12) + (a.stub ? 0.6 : 0.88) * S.context;
+      const bright = a.lit || a.stub ? '#e6edf3' : '#aab3be';
+      if (strip * 0.42 >= 8.5) {
+        const fs = Math.min(20, strip * 0.42), base = y - Math.max(4, Math.min(12, strip * 0.2)), ch = fs * 0.61;
+        const room = Math.floor((w + K.AREA_GAP * s * 0.5) / ch);
+        const prefix = a.unit.startsWith(a.band + '/') ? a.band + '/' : '';
+        ctx.font = `700 ${fs}px ${MONO}`;
+        if (prefix && prefix.length + a.name.length <= room) {
+          ctx.fillStyle = S.folders ? folderColour(a.band) : C.band;
+          ctx.fillText(prefix, x, base);
+          ctx.fillStyle = bright;
+          ctx.fillText(a.name, x + prefix.length * ch, base);
+        } else if (room >= 2) {
+          ctx.fillStyle = bright;
+          ctx.fillText(a.name.length > room ? a.name.slice(0, room - 1) + '…' : a.name, x, base);
+        }
+      } else if (h >= 13) {
+        const fs = 10, room = Math.floor((w - 4) / (fs * 0.61));
+        if (room >= 3) {
+          ctx.font = `600 ${fs}px ${MONO}`;
+          halo(a.name.length > room ? a.name.slice(0, room - 1) + '…' : a.name, x + 3, y + fs + 1, '#c3ccd6');
+        }
+      }
+      if (S.depth === 1 && a.lit && !S.authors && w >= 110 && h >= 52) {
+        ctx.font = `12px ${MONO}`;
+        ctx.fillStyle = S.folders || (S.colours && (a.fresh || (a.plus + a.minus) / Math.max(1, a.rows) > 0.3)) ? 'rgba(0,0,0,.82)' : '#c9d1d9';
+        ctx.fillText(`${a.lit} of ${a.files.length} files`, x + 10, y + 24);
+        ctx.fillText(`+${a.plus} −${a.minus}`, x + 10, y + 41);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawOwners() {
+    // the names an arrangement left above its parts; they belong to the view and stay where they were put
+    if (!L.labels || !L.labels.length) return;
+    const fs = Math.max(12, Math.min(32, OWNER_ROOM * 0.36 * cam.s)), all = PEOPLE.reduce((sum, p) => sum + p.lines, 0);
+    ctx.font = `700 ${fs}px ${MONO}`;
+    for (const note of L.labels) {
+      const person = note.kind === 'owner' ? PEOPLE[note.who] : null;
+      ctx.fillStyle = person ? authorColour(note.who) : '#e6edf3';
+      ctx.fillText(note.t + (person && S.view === 'repo' ? ` · ${Math.round((100 * person.lines) / all)}% of the lines` : ''), X(note.x), Y(note.y));
+    }
+  }
+
+  // the mark for code that meets a model: hatching, which sits on top of any colour
+  const HATCH = (() => {
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = 8;
+    const g = tile.getContext('2d');
+    for (const [colour, shift] of [['rgba(0,0,0,.45)', 1], ['rgba(255,255,255,.8)', 0]]) {
+      g.strokeStyle = colour;
+      g.lineWidth = 1.3;
+      g.beginPath();
+      for (const o of [-8, 0, 8]) (g.moveTo(o - 1 + shift, 9), g.lineTo(o + 9 + shift, -1));
+      g.stroke();
+    }
+    return ctx.createPattern(tile, 'repeat');
+  })();
+
+  function hatch(x, y, w, h, level) {
+    if (level === 2) {
+      ctx.fillStyle = HATCH;
+      ctx.fillRect(x, y, w, h);
+    } else if (level === 1 && h >= 3) {
+      ctx.strokeStyle = 'rgba(255,255,255,.75)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([1.5, 3]);
+      ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
+      ctx.setLineDash([]);
+    }
+  }
+
+  function drawGround() {
+    // a faint grid of dots, to line things up and to remember places by
+    const s = cam.s, step = [200, 1000, 5000].find((g) => g * s >= 26);
+    if (!step) return;
+    ctx.fillStyle = 'rgba(255,255,255,.10)';
+    const fx = Math.floor(cam.x / step) * step, fy = Math.floor(cam.y / step) * step;
+    for (let wx = fx; (wx - cam.x) * s < W; wx += step) for (let wy = fy; (wy - cam.y) * s < Hh; wy += step) ctx.fillRect(Math.round(X(wx)), Math.round(Y(wy)), 1.5, 1.5);
+  }
+
+  function drawFile(a, f, q0) {
+    const s = cam.s, cw = K.CW * s, lit = f.st !== '=';
+    const qEnd = q0 + K.HDR + f.n;
+    if (!lit && S.context < 0.03) return;
+    alpha0 = ctx.globalAlpha = lit ? 1 : S.context;
+    if (S.depth === 2 && cw >= 6) {
+      drawFileBlock(a, f, q0, qEnd, cw, lit);
+      alpha0 = ctx.globalAlpha = 1;
+      return;
+    }
+    if (cw < 6) {
+      // far: a file is one flat plot
+      let colour = lit ? C.farLit : C.far;
+      if (S.authors) colour = f.au >= 0 ? mix(C.far, authorColour(f.au), S.only >= 0 && f.au !== S.only ? 0.12 : 0.8) : C.far;
+      else if (lit && S.colours && f.st === 'A') colour = C.added;
+      else if (lit && S.colours && f.st === 'D') colour = mix(C.bg, C.removed, 0.55);
+      ctx.fillStyle = colour;
+      flow(a, q0, qEnd, (x, y, w, h) => ctx.fillRect(x, y, Math.max(w, 1), Math.max(h, 1)));
+      if (S.ai && f.ai === 2) flow(a, q0, qEnd, (x, y, w, h) => hatch(x, y, Math.max(w, 1), Math.max(h, 1), 2));
+      if (S.marks && f.r === 1) {
+        ctx.fillStyle = C.risk;
+        flow(a, q0, Math.min(qEnd, q0 + K.HDR), (x, y, w) => ctx.fillRect(x, y, Math.max(w, 1.5), 2));
+      }
+      alpha0 = ctx.globalAlpha = 1;
+      return;
+    }
+    ctx.fillStyle = lit && S.view === 'repo' ? C.plotLit : C.plot;
+    flow(a, q0 + K.HDR, qEnd, (x, y, w, h) => ctx.fillRect(x, y, w, h));
+    ctx.fillStyle = lit && S.view === 'repo' ? '#2a3038' : '#20252c';
+    gaps(a, q0, qEnd, (x, y, w, h) => ctx.fillRect(x, y, w, h));
+    drawHeader(a, f, q0, cw, lit);
+    drawBlocks(a, f, q0, cw);
+    if (S.depth >= 4) drawRows(a, f, q0, cw);
+    for (const [b, bx, y, bw, hh, fill, dark] of f._named) {
+      // names go on last, on a patch of the brick's own colour, so the rows under them do not show through
+      const fs = Math.min(10.5, hh * 0.7), room = Math.floor((bw - 8) / (fs * 0.61));
+      if (room < 4) continue;
+      const short = b[BN].slice(b[BN].lastIndexOf('.') + 1), text = short.length > room ? short.slice(0, room - 1) + '…' : short;
+      ctx.font = `${fs}px ${MONO}`;
+      ctx.fillStyle = fill;
+      ctx.fillRect(bx + 4.5, y + 1, text.length * fs * 0.61 + 5, Math.min(hh - 2, fs + 3));
+      ctx.fillStyle = dark ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.66)';
+      ctx.fillText(text, bx + 6, y + fs + 0.5);
+    }
+    if (lit && S.view === 'repo') {
+      ctx.strokeStyle = C.farLit;
+      ctx.lineWidth = 1;
+      flow(a, q0 + K.HDR, qEnd, (x, y, w, h) => ctx.strokeRect(x - 1.5, y - 0.5, w + 3, h + 1));
+    }
+    alpha0 = ctx.globalAlpha = 1;
+  }
+
+  function drawFileBlock(a, f, q0, qEnd, cw, lit) {
+    // depth "files": one block per file, as large as its lines, its columns joined into one piece
+    const s = cam.s, from = q0 + K.HDR, absent = S.mode === 'after' ? f.st === 'D' : f.st === 'A';
+    let fill = lit ? '#4a525d' : S.view === 'repo' ? C.dim[0] : C.brick[0], edge = null;
+    if (S.authors) {
+      if (f.au >= 0) fill = mix('#2a2f36', authorColour(f.au), S.only >= 0 && f.au !== S.only ? 0.08 : 0.3 + (0.7 * f.ap) / 100);
+    } else if (lit && S.colours) {
+      if (f.st === 'A') fill = C.added;
+      else if (f.st === 'D') fill = C.removed;
+      else (fill = mix('#4a525d', C.changed, Math.min(0.9, 0.05 + (f.a + f.d) / Math.max(1, f.n)))), (edge = C.changed);
+    }
+    if (absent) {
+      ctx.strokeStyle = ctx.fillStyle = S.colours && !S.authors ? fill : C.ghost;
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      flow(a, from, qEnd, (x, y, w, h) => {
+        ctx.globalAlpha = alpha0 * 0.14;
+        ctx.fillRect(x, y, w, h);
+        ctx.globalAlpha = alpha0 * 0.9;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, Math.max(h - 1, 1));
+      });
+      ctx.setLineDash([]);
+      ctx.globalAlpha = alpha0;
+    } else {
+      ctx.fillStyle = fill;
+      flow(a, from, qEnd, (x, y, w, h) => ctx.fillRect(x, y, w, Math.max(h, 1)));
+      gaps(a, q0, qEnd, (x, y, w, h) => ctx.fillRect(x - 0.5, y, w + 0.5, h));
+      if (S.ai && f.ai) flow(a, from, qEnd, (x, y, w, h) => hatch(x, y, w, Math.max(h, 1), f.ai));
+      if (edge) {
+        ctx.fillStyle = edge;
+        flow(a, from, qEnd, (x, y, w, h, first) => first && ctx.fillRect(x, y, Math.max(2, 2.5 * s), Math.max(h, 1)));
+      }
+    }
+    drawHeader(a, f, q0, cw, lit);
+  }
+
+  function drawHeader(a, f, q0, cw, lit) {
+    const hh = K.HDR * K.RH * cam.s;
+    flow(a, q0, q0 + K.HDR, (x, y, w) => {
+      if (S.marks && f.r) {
+        ctx.fillStyle = f.r === 1 ? C.risk : C.ghost;
+        ctx.fillRect(x, y + hh - 2.5, w, f.r === 1 ? 2 : 1);
+      }
+      if (hh < 7.5 || cw < 44) return;
+      const fs = Math.min(12, hh * 0.72);
+      ctx.font = `${lit ? 600 : 400} ${fs}px ${MONO}`;
+      ctx.fillStyle = lit ? C.text : C.textDim;
+      const sign = f.st === 'A' ? '+ ' : f.st === 'D' ? '− ' : f.st === 'R' ? '→ ' : '';
+      let tail = '';
+      if (S.marks && f.t >= 0) tail = f.t ? ' ✓' : ' ○';
+      const room = Math.max(3, Math.floor(w / (fs * 0.61)) - sign.length - tail.length);
+      const rel = f.p.startsWith(a.unit + '/') ? f.p.slice(a.unit.length + 1) : f.p.slice(f.p.lastIndexOf('/') + 1);
+      const name = rel.length > room ? '…' + rel.slice(rel.length - room + 1) : rel;
+      ctx.fillText(sign + name + tail, x, y + hh * 0.5 + fs * 0.36);
+      const delta = lit && (f.a || f.d) ? `+${f.a} −${f.d}` : '';
+      if (delta && (sign + name + tail).length * fs * 0.61 + delta.length * fs * 0.55 + 14 < w) {
+        ctx.font = `${fs * 0.9}px ${MONO}`;
+        ctx.fillStyle = C.textDim;
+        ctx.fillText(delta, x + w - delta.length * fs * 0.55, y + hh * 0.5 + fs * 0.36);
+      }
+    });
+  }
+
+  function drawBlocks(a, f, q0, cw) {
+    const s = cam.s, rh = K.RH * s, labels = (S.depth < 4 || rh < 9) && cw >= 78, lit = f.st !== '=';
+    const gap = Math.min(2, Math.max(0.5, 0.7 * s));
+    const named = [], fade = S.depth >= 4 ? Math.max(0, Math.min(1, (rh - 5) / 5)) : 0;
+    f._named = named;
+    for (const b of f.B) {
+      const sp = spanOf(b);
+      if (!sp) continue;
+      const inset = Math.min(b[TD], 6) * 3 * s, st = b[BS], rows = sp[1] - sp[0];
+      if (sp[2]) {
+        ctx.strokeStyle = S.colours && !S.authors ? statusColour(st) : C.ghost;
+        ctx.globalAlpha = alpha0 * (S.mode === 'after' ? 0.9 : 0.45);
+        ctx.lineWidth = 1;
+        ctx.setLineDash(rh * rows > 8 ? [3, 2] : []);
+        ctx.fillStyle = ctx.strokeStyle;
+        const veil = ctx.globalAlpha * 0.16, line = ctx.globalAlpha;
+        flow(a, q0 + K.HDR + sp[0], q0 + K.HDR + sp[1], (x, y, w, h, first, last) => {
+          const hh = Math.max(h - (last ? gap : 0), 1);
+          // what is not there: a veil of its colour inside a dashed edge
+          ctx.globalAlpha = veil;
+          ctx.fillRect(x + inset, y, w - inset, hh);
+          ctx.globalAlpha = line;
+          if (hh < 2.2) ctx.strokeRect(x + inset, y + 0.5, w - inset, 0.01);
+          else ctx.strokeRect(x + inset + 0.5, y + 0.5, w - inset - 1, hh - 1);
+        });
+        ctx.setLineDash([]);
+        ctx.globalAlpha = alpha0;
+        continue;
+      }
+      // what the change left alone fades with the context slider
+      const still = lit && (st === 0 || st === 7) && S.context < 1;
+      if (still && S.context < 0.03) continue;
+      ctx.globalAlpha = alpha0 * (still ? S.context : 1) * (S.authors && S.only >= 0 && b[AU] !== S.only ? 0.18 : 1);
+      if (b[BK] === 5) {
+        // a file that is not code: a sheet with an edge, its lines drawn on it
+        const edge = S.colours && S.mode === 'after' && st === 2 ? C.added : S.colours && S.mode === 'before' && st === 3 ? C.removed : '#3a414b';
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = 1;
+        flow(a, q0 + K.HDR + sp[0], q0 + K.HDR + sp[1], (x, y, w, h) => {
+          ctx.fillStyle = '#181b20';
+          ctx.fillRect(x, y, w, h);
+          ctx.strokeRect(x + 0.5, y + 0.5, w - 1, Math.max(h - 1, 1));
+        });
+        continue;
+      }
+      let fill = brickColour(f, b, rows);
+      const tinted = (S.colours || S.authors) && fill !== (S.view === 'repo' && f.st === '=' ? C.dim : C.brick)[b[BK]];
+      const edge = tinted ? (S.mode === 'after' || st === 1 ? statusColour(st) : statusColour(st)) : null;
+      // close enough to read the code, a brick turns into a dark panel with its colour kept on the edge
+      if (fade > 0) fill = mix(fill, '#15181c', fade * (tinted ? 0.84 : 0.5));
+      const bright = tinted && fade < 0.45 && st !== 1;
+      flow(a, q0 + K.HDR + sp[0], q0 + K.HDR + sp[1], (x, y, w, h, first, last) => {
+        const hh = Math.max(h - (last ? gap : 0), 0.8), bx = x + inset, bw = w - inset;
+        ctx.fillStyle = fill;
+        if (hh >= 9 && bw >= 30) {
+          const r = Math.min(3, hh / 4);
+          ctx.beginPath();
+          ctx.roundRect(bx, y, bw, hh, [first ? r : 0, first ? r : 0, last ? r : 0, last ? r : 0]);
+          ctx.fill();
+        } else ctx.fillRect(bx, y, bw, hh);
+        if (S.ai && b[AI]) hatch(bx, y, bw, hh, b[AI]);
+        if (edge && (st === 1 || fade > 0)) {
+          ctx.fillStyle = edge;
+          ctx.fillRect(bx, y + (first && hh >= 9 ? 1.5 : 0), Math.max(2, Math.min(4, 2.5 * s)), hh - (first && hh >= 9 ? 1.5 : 0) - (last && hh >= 9 ? 1.5 : 0));
+        }
+        if (hh >= 7 && b[BK] !== 3) {
+          ctx.fillStyle = 'rgba(255,255,255,.10)';
+          ctx.fillRect(bx + 2, y, bw - 4, 1);
+          ctx.fillStyle = 'rgba(0,0,0,.30)';
+          ctx.fillRect(bx + 2, y + hh - 1, bw - 4, 1);
+        }
+        if (first && labels && b[BK] <= 2 && hh >= 11 && !(still && S.context < 0.5)) named.push([b, bx, y, bw, hh, fill, bright]);
+      });
+      ctx.globalAlpha = alpha0;
+    }
+  }
+
+  function drawRows(a, f, q0, cw) {
+    const R = f.R, s = cam.s, rh = K.RH * s;
+    if (!R || rh < 1.1) return;
+    const textMode = rh >= 9, after = S.mode === 'after';
+    const stat = R.s, ind = R.i, len = R.l, txt = R.t;
+    const qa = q0 + K.HDR, qb = qa + f.n;
+    const c0 = Math.floor(qa / K.H), c1 = Math.floor((qb - 1) / K.H);
+    let chars = 0;
+    if (textMode) {
+      const fs = rh * 0.78;
+      ctx.font = `${fs.toFixed(2)}px ${MONO}`;
+      chars = Math.floor((cw - 3) / (fs * 0.602));
+    }
+    for (let c = c0; c <= c1; c++) {
+      const sx = (colX(a, c) - cam.x) * s;
+      if (sx > W || sx + cw < 0) continue;
+      const colTop = (colY(a, c) - cam.y) * s;
+      const topRow = Math.floor(-colTop / rh), botRow = Math.ceil((Hh - colTop) / rh);
+      const from = Math.max(qa, c * K.H, c * K.H + topRow), to = Math.min(qb, (c + 1) * K.H, c * K.H + botRow);
+      for (let q = from; q < to; q++) {
+        const r = q - qa, ch = stat.charCodeAt(r);
+        if (!after && ch === 43) continue; // a line that does not exist yet
+        const y = colTop + (q - c * K.H) * rh;
+        const colour = !S.colours ? (ch === 45 && after ? 'rgba(255,255,255,.09)' : C.row) : ch === 43 ? C.rowAdd : ch === 45 ? C.rowDel : C.row;
+        if (ind[r] > 4 && len[r] && !(after && ch === 45)) {
+          ctx.fillStyle = textMode ? 'rgba(0,0,0,.16)' : 'rgba(0,0,0,.34)';
+          ctx.fillRect(sx + 6 * s, y, Math.min(ind[r] - 2, K.CW - 6) * s, rh + 0.5);
+        }
+        if (textMode) {
+          const line = txt[r];
+          if (!line) continue;
+          ctx.fillStyle = !S.colours ? (ch === 45 && after ? 'rgba(255,255,255,.28)' : 'rgba(255,255,255,.7)') : ch === 43 ? '#e3f4ff' : ch === 45 ? 'rgba(255,196,110,.75)' : 'rgba(255,255,255,.62)';
+          if (ch !== 61 && S.colours) {
+            ctx.save();
+            ctx.globalAlpha = 0.16;
+            ctx.fillStyle = ch === 43 ? C.added : C.removed;
+            ctx.fillRect(sx, y, cw, rh);
+            ctx.restore();
+            ctx.fillStyle = ch === 43 ? '#e3f4ff' : 'rgba(255,196,110,.8)';
+          }
+          ctx.fillText(line.length > chars ? line.slice(0, chars) : line, sx + 6, y + rh * 0.78);
+        } else {
+          const l = len[r];
+          if (!l) continue;
+          const i = ind[r], w = Math.min(l, K.CW - i - 2) * s;
+          if (w <= 0) continue;
+          ctx.fillStyle = colour;
+          ctx.fillRect(sx + (i + 2) * s, y + rh * 0.2, w, Math.max(1, rh * 0.58));
+        }
+      }
+    }
+  }
+
+  function drawEdges() {
+    const strength = Math.max(0, Math.min(1, (3.2 - cam.s / fitS) / 1.4));
+    if (!strength) return;
+    for (const e of D.edges) {
+      const ia = unitArea.get(e.from), ib = unitArea.get(e.to);
+      if (ia === undefined || ib === undefined) continue;
+      const A = L.areas[ia], B = L.areas[ib];
+      const plus = e.mods.filter((m) => m[2] === '+').length, minus = e.mods.length - plus;
+      const x0 = X(A.x + A.w * 0.5), y0 = Y(A.y), x1 = X(B.x + B.w * 0.5), y1 = Y(B.y);
+      const lift = Math.max(26, Math.min(170, Math.hypot(x1 - x0, y1 - y0) * 0.2));
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.bezierCurveTo(x0, y0 - lift, x1, y1 - lift, x1, y1);
+      ctx.strokeStyle = !S.colours ? '#aab3be' : plus >= minus ? C.added : C.removed;
+      ctx.globalAlpha = 0.6 * strength;
+      ctx.lineWidth = Math.min(3.5, 0.8 + e.mods.length * 0.45) + (e.before === 0 ? 1.5 : 0);
+      ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1 + 1);
+      ctx.lineTo(x1 - 5, y1 - 8);
+      ctx.lineTo(x1 + 5, y1 - 8);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x0, y0, e.before === 0 ? 4.5 : 2.5, 0, 6.3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function outline(p, colour, width) {
+    if (!p || !p.f) return;
+    const a = L.areas[p.ai];
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = width;
+    if (p.b) {
+      const sp = spanOf(p.b);
+      if (!sp) return;
+      const inset = Math.min(p.b[TD], 6) * 3 * cam.s;
+      flow(a, p.q0 + K.HDR + sp[0], p.q0 + K.HDR + sp[1], (x, y, w, h) =>
+        ctx.strokeRect(x + inset - 0.5, y - 0.5, w - inset + 1, Math.max(h, 2) + 1));
+    } else {
+      flow(a, p.q0, p.q0 + K.HDR + p.f.n, (x, y, w, h) => ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3));
+    }
+  }
+
+  function locate(fi, bi) {
+    const at = L.place[fi];
+    if (!at) return null;
+    return { ai: at[0], a: L.areas[at[0]], q0: at[1], f: F[fi], fi, b: bi >= 0 ? F[fi].B[bi] : null, bi };
+  }
+
+  function anchor(p) {
+    // screen point of a block's first row
+    const b = p.b, r = b[A0] >= 0 ? b[A0] : b[B0], q = p.q0 + K.HDR + r, c = Math.floor(q / K.H);
+    return [X(colX(p.a, c) + K.CW / 2), Y(colY(p.a, c) + (q - c * K.H) * K.RH)];
+  }
+
+  function drawLink(p) {
+    if (!p || !p.b || p.b[LF] < 0) return;
+    const other = locate(p.b[LF], p.b[LB]);
+    if (!other) return;
+    const saved = S.mode;
+    const [x0, y0] = anchor(p), [x1, y1] = anchor(other);
+    ctx.strokeStyle = S.colours ? statusColour(p.b[BS]) || C.text : C.text;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    S.mode = other.b[A0] >= 0 ? 'after' : saved;
+    outline(other, ctx.strokeStyle, 1.5);
+    S.mode = saved;
+  }
+
+  const X = (wx) => (wx - cam.x) * cam.s, Y = (wy) => (wy - cam.y) * cam.s;
+
+  function draw() {
+    dirty = false;
+    const s = cam.s;
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, W, Hh);
+    ctx.textBaseline = 'alphabetic';
+    const x0 = cam.x, y0 = cam.y, x1 = cam.x + W / s, y1 = cam.y + Hh / s, seen = [];
+    drawGround();
+    for (const a of L.areas) {
+      if (a.x > x1 || a.x + a.w < x0 || a.y > y1 || a.y + a.h < y0 - K.TITLE) continue;
+      seen.push(a);
+      drawArea(a);
+    }
+    if (S.imports) drawEdges();
+    if (S.depth > 1) {
+      for (const a of seen) {
+        for (const fi of a.files) drawFile(a, F[fi], L.place[fi][1]);
+        drawGroups(a);
+      }
+    }
+    drawLabels(seen);
+    drawOwners();
+    if (move) {
+      // the lines a dragged area has caught on
+      ctx.fillStyle = C.added;
+      if (move.gx) ctx.fillRect(Math.round(X(move.a.x)), 0, 1, Hh);
+      if (move.gy) ctx.fillRect(0, Math.round(Y(move.a.y)), W, 1);
+    }
+    if (sel) outline(sel, '#ffffff', 2);
+    if (hover && hover.f) {
+      outline(hover, 'rgba(255,255,255,.85)', 1);
+      drawLink(hover);
+    }
+    if (sel) drawLink(sel);
+  }
+
+  // ---------------------------------------------------------------- camera
+
+  function frame() {
+    if (anim) {
+      const t = Math.min(1, (performance.now() - anim.t0) / anim.ms), e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      cam.s = anim.from.s + (anim.to.s - anim.from.s) * e;
+      cam.x = anim.from.x + (anim.to.x - anim.from.x) * e;
+      cam.y = anim.from.y + (anim.to.y - anim.from.y) * e;
+      if (t >= 1) anim = null;
+      dirty = true;
+    }
+    if (dirty) draw();
+    requestAnimationFrame(frame);
+  }
+
+  function target(x0, y0, x1, y1, pad) {
+    const leftPad = $('summary').hidden ? 20 : 280, topPad = 52, right = $('detail').hidden ? 20 : Math.min(580, W * 0.46);
+    const w = Math.max(50, W - leftPad - right), h = Math.max(50, Hh - topPad - 50);
+    const s = Math.min(w / (x1 - x0 + 2 * pad), h / (y1 - y0 + 2 * pad), 14);
+    return { s, x: x0 - pad - (leftPad + (w - (x1 - x0 + 2 * pad) * s) / 2) / s, y: y0 - pad - (topPad + (h - (y1 - y0 + 2 * pad) * s) / 2) / s };
+  }
+
+  function fly(to, ms = 240) {
+    anim = { from: { ...cam }, to, t0: performance.now(), ms };
+  }
+
+  function fit(instant) {
+    const [bx0, by0, bx1, by1] = L.box;
+    let to = target(bx0, by0, bx1, by1, 40);
+    // room above the first row for the import lines, which rise a fixed height on the screen
+    if (S.imports && D.edges.length) to = target(bx0, by0 - 110 / to.s, bx1, by1, 40);
+    fitS = to.s;
+    if (instant) Object.assign(cam, to), (dirty = true);
+    else fly(to);
+  }
+
+  function zoomAt(px, py, factor) {
+    const s = Math.max(fitS * 0.4, Math.min(16, cam.s * factor));
+    const wx = px / cam.s + cam.x, wy = py / cam.s + cam.y;
+    cam.s = s;
+    cam.x = wx - px / s;
+    cam.y = wy - py / s;
+    anim = null;
+    dirty = true;
+  }
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    Hh = window.innerHeight;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(Hh * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    dirty = true;
+  }
+
+  // ---------------------------------------------------------------- picking
+
+  function pick(px, py) {
+    const wx = px / cam.s + cam.x, wy = py / cam.s + cam.y;
+    for (let ai = 0; ai < L.areas.length; ai++) {
+      const a = L.areas[ai];
+      if (wx < a.x || wx > a.x + a.w || wy < a.y - K.TITLE || wy > a.y + a.h) continue;
+      if (wy < a.y || S.depth === 1 || a.stub) return { a, ai, head: true }; // its name, or the whole block: the handle to move it by
+      const lx = wx - a.x - K.PAD, ly = wy - a.y - K.AREA_HDR;
+      const inRow = Math.floor(lx / COL), line = Math.floor(ly / LINE), rowIn = Math.floor((ly - line * LINE) / K.RH), c = line * a.cpr + inRow;
+      if (lx < 0 || ly < 0 || lx - inRow * COL > K.CW || inRow >= a.cpr || c >= a.cols || rowIn >= K.H) return { a, ai, head: ly < 0 };
+      const q = c * K.H + rowIn;
+      let lo = 0, hi = a.files.length - 1, hit = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (L.place[a.files[mid]][1] <= q) (hit = mid), (lo = mid + 1);
+        else hi = mid - 1;
+      }
+      if (hit < 0) return { a, ai };
+      const fi = a.files[hit], f = F[fi], q0 = L.place[fi][1], r = q - q0 - K.HDR;
+      if (r >= f.n) return { a, ai };
+      const p = { a, ai, f, fi, q0, r, b: null, bi: -1 };
+      if (r < 0 || S.depth < 3) return p;
+      for (let bi = 0; bi < f.B.length; bi++) {
+        const b = f.B[bi], sp = spanOf(b);
+        if (sp && r >= sp[0] && r < sp[1] && (!p.b || b[TD] >= p.b[TD])) (p.b = b), (p.bi = bi);
+      }
+      return p;
+    }
+    return null;
+  }
+
+  function headLines(f) {
+    // row -> line number in the new file
+    if (!f.R) return null;
+    if (!f._lines) {
+      const out = new Int32Array(f.n + 1);
+      let n = 0;
+      for (let r = 0; r < f.n; r++) {
+        if (f.R.s.charCodeAt(r) !== 45) n++;
+        out[r] = n;
+      }
+      f._lines = out;
+    }
+    return f._lines;
+  }
+
+  function describe(b, rows) {
+    const st = b[BS], parts = [];
+    if (st === 0) parts.push('not changed');
+    if (st === 1) parts.push(b[ED] ? 'comments or layout changed' : 'changed');
+    if (st === 2) parts.push('new');
+    if (st === 3) parts.push('removed');
+    if (st === 4 || st === 5) {
+      const other = b[LF] >= 0 ? F[b[LF]] : null;
+      const where = other ? ` ${st === 4 ? 'from' : 'to'} ${other.p}` : '';
+      parts.push((st === 4 ? 'moved here' : 'moved away') + where + (b[ED] ? ', then edited' : ', unchanged'));
+    }
+    if (st === 6) parts.push(b[LF] >= 0 ? `new; same code as ${F[b[LF]].B[b[LB]][BN]} in ${F[b[LF]].p}` : 'new');
+    parts.push(`${rows} line${rows === 1 ? '' : 's'}`);
+    if (b[PL] || b[MI]) parts.push(`+${b[PL]} −${b[MI]}`);
+    if (b[BK] < 2) parts.push(`nesting ${b[NE]}`, `${b[PA]} parameter${b[PA] === 1 ? '' : 's'}`);
+    if (b[AI] === 2) parts.push('meets a model');
+    if (b[AI] === 1) parts.push('one import away from a model');
+    return parts.join(' · ');
+  }
+
+  function showTip(p, px, py) {
+    const tip = $('tip');
+    if (!p || (!p.f && !p.a)) {
+      tip.hidden = true;
+      return;
+    }
+    tip.replaceChildren();
+    if (!p.f) {
+      const inside = p.a.files.map((i) => F[i]), lit = inside.filter((f) => f.st !== '=');
+      const t = el('div', 't', p.a.unit), d = el('div', 's');
+      d.textContent = p.a.stub
+        ? 'Nothing changed in this package. It is shown because an import of it was added or removed:'
+        : `${inside.length} file${inside.length === 1 ? '' : 's'} shown · ${lit.length} in the change · +${lit.reduce((n, f) => n + f.a, 0)} −${lit.reduce((n, f) => n + f.d, 0)} · imported by ${p.a.used_by} other package${p.a.used_by === 1 ? '' : 's'}`;
+      tip.append(t, d);
+      if (p.a.stub) {
+        const lines = [];
+        for (const e of D.edges) if (e.to === p.a.unit || e.from === p.a.unit) for (const m of e.mods) lines.push(`${m[0]} ${m[2] === '+' ? 'now imports' : 'no longer imports'} ${m[1]}`);
+        for (const line of lines.slice(0, 5)) tip.append(el('div', 's', line));
+        if (lines.length > 5) tip.append(el('div', 's', `and ${lines.length - 5} more`));
+      }
+      tip.hidden = false;
+      tip.style.left = Math.min(W - tip.offsetWidth - 8, px + 14) + 'px';
+      tip.style.top = Math.min(Hh - tip.offsetHeight - 8, py + 16) + 'px';
+      return;
+    }
+    const add = (cls, text) => {
+      const d = document.createElement('div');
+      d.className = cls;
+      d.textContent = text;
+      tip.append(d);
+    };
+    if (p.b) {
+      const sp = spanOf(p.b);
+      add('t', p.b[BK] > 2 ? KIND[p.b[BK]] : p.b[BN]);
+      add('s', (p.b[BK] <= 2 ? KIND[p.b[BK]] + ' · ' : '') + describe(p.b, sp[1] - sp[0]));
+    }
+    add(p.b ? 's' : 't', p.f.p);
+    if (!p.b) {
+      const what = { A: 'new file', D: 'deleted file', R: `renamed from ${p.f.op}`, M: 'changed file', '=': 'not in this change' }[p.f.st];
+      add('s', `${what} · ${p.f.ln} lines${p.f.a || p.f.d ? ` · +${p.f.a} −${p.f.d}` : ''}${p.f.fi ? ` · imported by ${p.f.fi} modules` : ''}`);
+      if (p.f.ait) add('s', `models and agents: ${p.f.ait.join(', ')}`);
+      if (S.marks && p.f.r) add('s', `sensitive path: ${p.f.rn}`);
+      if (S.marks && p.f.t >= 0) add('s', p.f.t ? 'a changed test imports it' : 'no changed test imports it');
+    }
+    tip.hidden = false;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.min(W - w - 8, px + 14) + 'px';
+    tip.style.top = Math.min(Hh - h - 8, py + 16) + 'px';
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function showDetail(p) {
+    const box = $('detail');
+    if (!p || !p.f) {
+      box.hidden = true;
+      return;
+    }
+    const f = p.f, b = p.b;
+    box.hidden = false;
+    box.replaceChildren();
+    const head = el('header');
+    const close = el('button', 'x', '×');
+    close.onclick = () => select(null);
+    head.append(close, el('h3', '', b && b[BK] <= 2 ? b[BN] : b ? KIND[b[BK]] : f.p.slice(f.p.lastIndexOf('/') + 1)), el('div', 'path', f.p));
+    const facts = el('div', 'facts');
+    let from = 0, to = f.n;
+    if (b) {
+      const spans = [[b[B0], b[B1]], [b[A0], b[A1]]].filter((x) => x[0] >= 0);
+      from = Math.min(...spans.map((x) => x[0]));
+      to = Math.max(...spans.map((x) => x[1]));
+      const sp = spanOf(b) || [from, to];
+      facts.append(el('span', '', (b[BK] <= 2 ? KIND[b[BK]] + ' · ' : '') + describe(b, sp[1] - sp[0])));
+    } else facts.append(el('span', '', `${f.ln} lines · +${f.a} −${f.d}`));
+    const lines = headLines(f);
+    if (M.slug && f.st !== 'D') {
+      const l0 = lines ? Math.max(1, lines[from] || 1) : from + 1, l1 = lines ? lines[Math.max(from, to - 1)] : to;
+      const link = el('a', '', 'open on GitHub');
+      link.href = `https://github.com/${M.slug}/blob/${M.head}/${f.p}` + (b ? `#L${l0}-L${l1}` : '');
+      link.target = '_blank';
+      link.rel = 'noopener';
+      facts.append(link);
+    }
+    if (M.pr && f.h) {
+      const link = el('a', '', 'in the PR diff');
+      link.href = `${M.pr.url}/files#diff-${f.h}`;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      facts.append(link);
+    }
+    head.append(facts);
+    box.append(head);
+    if (!f.R) {
+      box.append(el('div', 'note', f.st === '=' ? 'This file is not part of the change, so its text is not in the page.' : 'No text kept for this file.'));
+      return;
+    }
+    const pre = el('pre');
+    const last = Math.min(to, from + 1500);
+    for (let r = from; r < last; r++) {
+      const ch = f.R.s[r];
+      pre.append(el('div', ch === '+' ? 'p' : ch === '-' ? 'm' : '', (ch === '+' ? '+ ' : ch === '-' ? '− ' : '  ') + f.R.t[r]));
+    }
+    if (last < to) pre.append(el('div', '', `  … ${to - last} more lines`));
+    box.append(pre);
+  }
+
+  function select(p) {
+    sel = p && p.f ? p : null;
+    showDetail(sel);
+    dirty = true;
+  }
+
+  function focus(fi, bi) {
+    const p = locate(fi, bi);
+    if (!p) return;
+    if (p.b && !spanOf(p.b)) setMode(p.b[A0] >= 0 ? 'after' : 'before');
+    select(p);
+    const box = fileBox(p.a, p.f, p.q0);
+    if (p.b) {
+      const sp = spanOf(p.b), q = p.q0 + K.HDR + sp[0], c = Math.floor(q / K.H);
+      const x = colX(p.a, c), y = colY(p.a, c) + (q - c * K.H) * K.RH;
+      const h = Math.min((sp[1] - sp[0]) * K.RH, K.H * K.RH - (q - c * K.H) * K.RH);
+      fly(target(x - K.CW, y - 60, x + 2 * K.CW, y + Math.max(h, 120) + 60, 10));
+    } else fly(target(box[0], box[1], box[2], box[3], 40));
+  }
+
+  // ---------------------------------------------------------------- panels
+
+  function showSummary(shown) {
+    $('summary').hidden = !shown;
+    $('summary-open').hidden = shown;
+    fit();
+  }
+
+  function summary() {
+    const box = $('summary');
+    box.replaceChildren();
+    const fold = el('button', 'fold', '‹');
+    fold.title = 'Hide the summary (S)';
+    fold.onclick = () => showSummary(false);
+    box.append(fold);
+    const touched = [];
+    F.forEach((f, i) => f.st !== '=' && touched.push(i));
+    const row = (label, value, colour, ghost) => {
+      const r = el('div', 'row'), left = el('span');
+      if (colour) {
+        const sw = el('i', 'sw' + (ghost ? ' ghost' : ''));
+        sw.style.background = colour;
+        sw.style.borderColor = colour;
+        left.append(sw);
+      }
+      left.append(label);
+      r.append(left, el('b', '', String(value)));
+      box.append(r);
+      return r;
+    };
+    const count = { A: 0, M: 0, D: 0, R: 0 }, kinds = {}, units = new Set();
+    let plus = 0, minus = 0;
+    const sym = [0, 0, 0, 0, 0, 0, 0, 0], big = [], deep = [], moves = new Map();
+    for (const i of touched) {
+      const f = F[i];
+      count[f.st]++;
+      kinds[f.k] = (kinds[f.k] || 0) + 1;
+      units.add(f.u);
+      plus += f.a;
+      minus += f.d;
+      f.B.forEach((b, bi) => {
+        if (b[BK] > 2) return;
+        sym[b[BS]]++;
+        const rows = b[A1] - b[A0];
+        if (b[BK] < 2 && f.k !== 'test' && (b[BS] === 2 || b[BS] === 6 || b[BS] === 1)) {
+          big.push([rows, i, bi]);
+          if (b[NE] >= 3) deep.push([b[NE], i, bi]);
+        }
+        if (b[BS] === 5 && b[LF] >= 0) {
+          const m = moves.get(i) || { n: 0, to: new Set(), first: bi };
+          m.n++;
+          m.to.add(b[LF]);
+          moves.set(i, m);
+        }
+      });
+    }
+    if (!touched.length) {
+      // a picture with no change in it: the repo as it stands
+      box.append(el('h4', '', 'The repo'));
+      row('files', F.length);
+      row('lines', F.reduce((n, f) => n + f.ln, 0).toLocaleString('en'));
+      row('packages', D.layouts.repo ? D.layouts.repo.areas.length : 0);
+      row('at commit', M.head.slice(0, 8));
+    }
+    if (touched.length) box.append(el('h4', '', 'The change'));
+    if (touched.length) row('files', touched.length);
+    const parts = [count.A && `${count.A} new`, count.M && `${count.M} changed`, count.D && `${count.D} deleted`, count.R && `${count.R} renamed`].filter(Boolean);
+    if (touched.length) {
+      box.append(el('div', 'sub', parts.join(', ')));
+      box.append(el('div', 'sub', Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ')));
+      row('lines', `+${plus} −${minus}`);
+    }
+    // the packages the change touched, the most changed first; a click goes there
+    if (touched.length) box.append(el('h4', '', `Packages changed: ${units.size}`));
+    const packs = D.layouts.pr.areas.filter((a) => a.lit).sort((p, q) => q.plus + q.minus - (p.plus + p.minus) || (p.unit < q.unit ? -1 : 1));
+    for (const a of packs) {
+      const r = el('div', 'row pick');
+      const name = el('span', 'name'), sw = el('i', 'sw');
+      sw.style.background = folderColour(a.band);
+      name.append(sw, a.unit);
+      r.append(name, el('b', '', `${a.lit} · +${a.plus} −${a.minus}`));
+      r.title = `${a.unit}: ${a.lit} file${a.lit === 1 ? '' : 's'} changed, ${a.plus} lines added, ${a.minus} removed`;
+      r.onclick = () => {
+        const here = L.byUnit.get(a.unit);
+        if (here) fly(target(here.x, here.y - K.TITLE, here.x + here.w, here.y + here.h, 80));
+      };
+      box.append(r);
+    }
+    if (touched.length) {
+      box.append(el('h4', '', 'Functions and classes'));
+      row('new', sym[2] + sym[6], C.added);
+      row('changed', sym[1], C.changed);
+      row('moved', sym[4], C.moved);
+      row('removed', sym[3], C.removed, true);
+    }
+    if (moves.size) {
+      box.append(el('h4', '', 'Moved'));
+      for (const [i, m] of moves) {
+        const r = el('div', 'pick');
+        r.append(el('div', 'name', F[i].p), el('div', 'sub', `${m.n} moved into ${m.to.size} file${m.to.size === 1 ? '' : 's'}`));
+        r.onclick = () => focus(i, -1);
+        box.append(r);
+      }
+    }
+    const list = (title, items, text) => {
+      if (!items.length) return;
+      box.append(el('h4', '', title));
+      for (const [value, i, bi] of items) {
+        const r = el('div', 'row pick');
+        r.append(el('span', 'name', F[i].B[bi][BN]), el('b', '', text(value)));
+        r.title = F[i].p;
+        r.onclick = () => focus(i, bi);
+        box.append(r);
+      }
+    };
+    list('Longest new or changed functions', big.sort((a, b) => b[0] - a[0]).slice(0, 8), (v) => `${v} lines`);
+    list('Deepest nesting', deep.sort((a, b) => b[0] - a[0] || b[2] - a[2]).slice(0, 5), (v) => `${v} deep`);
+    const mine = Object.keys(saved.places).length;
+    const hint = el('div', 'sub', mine ? `You have placed ${mine} package${mine === 1 ? '' : 's'} of the whole repo yourself. ` : 'Drag a package by its name to put it where you like; it catches on its neighbours. In the whole repo your places are kept. ');
+    if (mine) {
+      const back = el('a', '', 'Back to the default');
+      back.href = '#';
+      back.onclick = (e) => (e.preventDefault(), resetMap());
+      hint.append(back);
+    }
+    hint.style.marginTop = '10px';
+    // what this change does to code that meets a model: shown whenever there is any
+    const ai = [], near = [];
+    for (const i of touched) F[i].B.forEach((b, bi) => b[BK] <= 2 && b[BS] !== 0 && b[BS] !== 7 && (b[AI] === 2 ? ai : b[AI] === 1 ? near : []).push([i, bi]));
+    const told = touched.filter((i) => F[i].aic);
+    if (ai.length || near.length || told.length) {
+      box.append(el('h4', '', 'Models and agents'));
+      for (const i of told) {
+        const r = el('div', 'pick');
+        r.append(el('div', 'name', F[i].p), el('div', 'sub', 'changed here: ' + F[i].aic.join(', ')));
+        r.onclick = () => ((S.ai = true), sync(), focus(i, -1));
+        box.append(r);
+      }
+      const walk = (label, items) => {
+        if (!items.length) return;
+        const r = row(label, items.length);
+        r.classList.add('pick');
+        r.title = 'Click to go through them';
+        let at = -1;
+        r.onclick = () => ((S.ai = true), sync(), (at = (at + 1) % items.length), focus(items[at][0], items[at][1]));
+      };
+      walk('changed blocks that meet a model', ai);
+      walk('changed blocks one import away', near);
+    }
+    if (S.authors && PEOPLE.length) {
+      box.append(el('h4', '', 'Who wrote the code'));
+      const all = PEOPLE.reduce((n, p) => n + p.lines, 0);
+      PEOPLE.slice(0, PALETTE.length).forEach((p, i) => {
+        const r = row(p.name, `${Math.round((100 * p.lines) / all)}%`, authorColour(i)), st = WORK[i];
+        r.classList.add('pick');
+        r.style.opacity = S.only >= 0 && S.only !== i ? 0.45 : 1;
+        r.title = 'Click to show only this person';
+        r.onclick = () => ((S.only = S.only === i ? -1 : i), sync());
+        if (!st.n) return;
+        st.lens.sort((a, b) => a - b);
+        const half = st.lens[st.lens.length >> 1];
+        const line = el('div', 'sub pick', `${st.n} functions · half under ${half + 1} lines · ${st.big} over 80 · longest ${st.longest}`);
+        line.title = 'Code only, tests left out. Click for the longest one';
+        line.onclick = () => st.at && focus(st.at[0], st.at[1]);
+        box.append(line);
+      });
+      box.append(el('div', 'sub', 'A block has the colour of whoever last changed most of its lines as they stand today. Not who created it, and not who committed most often.'));
+    }
+    if (S.marks) {
+      const sensitive = touched.filter((i) => F[i].r === 1), untested = touched.filter((i) => F[i].t === 0);
+      const files = (title, items, text) => {
+        if (!items.length) return;
+        box.append(el('h4', '', title));
+        for (const i of items) {
+          const r = el('div', 'pick');
+          r.append(el('div', 'name', F[i].p));
+          if (text) r.append(el('div', 'sub', text(F[i])));
+          r.onclick = () => focus(i, -1);
+          box.append(r);
+        }
+      };
+      files('Sensitive paths', sensitive, (f) => f.rn);
+      files('Code no changed test imports', untested);
+    }
+    if (D.edges.length) {
+      box.append(el('h4', '', 'Imports between packages'));
+      for (const e of D.edges) {
+        const plusN = e.mods.filter((m) => m[2] === '+').length, minusN = e.mods.length - plusN;
+        const r = el('div', 'row pick');
+        const short = (u) => (u.includes('/') ? u.slice(u.indexOf('/') + 1) : u);
+        r.append(el('span', 'name', `${short(e.from)} → ${short(e.to)}`), el('b', '', (e.before === 0 ? 'first · ' : '') + (plusN ? `+${plusN}` : '') + (minusN ? ` −${minusN}` : '')));
+        r.title = `${e.from} → ${e.to}\n` + e.mods.map((m) => `${m[2]} ${m[0]} imports ${m[1]}${m[3] ? ' (inside a function)' : ''}`).join('\n');
+        r.onclick = () => {
+          const A = L.areas[unitArea.get(e.from)], B = L.areas[unitArea.get(e.to)];
+          if (!A || !B) return;
+          fly(target(Math.min(A.x, B.x), Math.min(A.y, B.y) - K.TITLE - 150, Math.max(A.x + A.w, B.x + B.w), Math.max(A.y + A.h, B.y + B.h), 30));
+        };
+        box.append(r);
+      }
+    }
+    box.append(hint);
+    box.append(el('h4', '', 'Keys'));
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform), mod = mac ? '⌘' : 'Ctrl ';
+    for (const [keys, what] of [
+      ['← →', 'depth'],
+      [`${mod}← ${mod}→`, 'context'],
+      ['B', 'before / after'],
+      ['C', 'colours'],
+      ['A', 'who wrote it'],
+      ['G', 'models and agents'],
+      ['D', 'folder colours'],
+      ['1  2', 'change / repo'],
+      ['N  P', 'next / previous file'],
+      ['F', 'fit'],
+      [`${mod}Z`, 'undo a move'],
+      ['S', 'hide this panel'],
+      ['?', 'all keys'],
+    ]) {
+      const r = el('div', 'row');
+      r.append(el('span', 'sub', what), el('b', 'key', keys));
+      box.append(r);
+    }
+  }
+
+  // per person: how many functions, how long. Code only; tests are left out
+  const WORK = PEOPLE.map(() => ({ n: 0, big: 0, longest: 0, at: null, lens: [] }));
+  F.forEach((f, fi) => {
+    if (f.k !== 'code') return;
+    f.B.forEach((b, bi) => {
+      if (b[BK] > 1 || b[AU] < 0 || b[A0] < 0) return;
+      const st = WORK[b[AU]], len = b[A1] - b[A0];
+      st.n++;
+      st.lens.push(len);
+      if (len > 80) st.big++;
+      if (len > st.longest) (st.longest = len), (st.at = [fi, bi]);
+    });
+  });
+
+  function legend() {
+    const box = $('legend');
+    box.replaceChildren();
+    if (S.authors) {
+      PEOPLE.slice(0, PALETTE.length).forEach((p, i) => {
+        const tag = el('span'), sw = el('i', 'sw');
+        sw.style.background = authorColour(i);
+        tag.append(sw, p.name);
+        box.append(tag);
+      });
+      box.append(el('span', '', 'colour = who wrote most of the block; the stronger, the more of it'));
+      return;
+    }
+    const item = (colour, text, ghost) => {
+      const s = el('span'), sw = el('i', 'sw' + (ghost ? ' ghost' : ''));
+      sw.style.background = colour;
+      sw.style.borderColor = colour;
+      s.append(sw, text);
+      box.append(s);
+    };
+    item(C.brick[0], 'function or class');
+    item(C.brick[4], 'code between them');
+    if (S.colours) {
+      item(C.added, 'new');
+      item(C.changed, 'changed');
+      item(C.moved, 'moved');
+      item(S.mode === 'after' ? C.removed : C.added, S.mode === 'after' ? 'removed or moved away' : 'not written yet', true);
+      if (S.marks) item(C.copied, 'same code as an existing one');
+      if (S.marks) item(C.risk, 'sensitive path');
+    }
+    if (S.ai) {
+      box.append(el('span', '', '▨ hatched = calls a model, or carries a prompt, a model name or an agent tool'));
+      box.append(el('span', '', '┄ dotted edge = one import away from a model'));
+    }
+    box.append(el('span', '', 'height = lines of code'));
+    if (S.imports && D.edges.length) box.append(el('span', '', 'curved line = an import between two packages, added (blue) or removed (orange)'));
+  }
+
+  function sync() {
+    for (const b of $('seg-view').children) b.classList.toggle('on', b.dataset.view === S.view);
+    for (const b of $('seg-mode').children) b.classList.toggle('on', b.dataset.mode === S.mode);
+    $('t-colours').classList.toggle('on', S.colours);
+    $('t-imports').classList.toggle('on', S.imports);
+    $('t-marks').classList.toggle('on', S.marks);
+    $('t-authors').classList.toggle('on', S.authors);
+    $('t-ai').classList.toggle('on', S.ai);
+    $('t-folders').classList.toggle('on', S.folders);
+    $('t-authors').hidden = !PEOPLE.length;
+    $('arrange-pop').querySelector('[data-by=owner]').hidden = !PEOPLE.length;
+    $('b-undo').disabled = !undo.length;
+    $('r-depth').value = S.depth;
+    $('depth-name').textContent = DEPTHS[S.depth - 1];
+    $('r-context').value = Math.round(S.context * 100);
+    legend();
+    summary();
+    dirty = true;
+  }
+
+  function setView(view, instant) {
+    if (!D.layouts[view]) return;
+    S.view = view;
+    L = D.layouts[view];
+    unitArea = new Map(L.areas.map((a, i) => [a.unit, i]));
+    S.context = CONTEXT[view];
+    tour = [];
+    for (const a of L.areas) for (const fi of a.files) if (F[fi].st !== '=') tour.push(fi);
+    if (sel) sel = locate(sel.fi, sel.bi);
+    hover = null;
+    fit(instant);
+    sync();
+  }
+
+
+
+  function setMode(mode) {
+    S.mode = mode;
+    sync();
+  }
+
+  function step(delta) {
+    if (!tour.length) return;
+    const at = sel ? tour.indexOf(sel.fi) : -1;
+    focus(tour[(at + delta + tour.length) % tour.length], -1);
+  }
+
+  // ---------------------------------------------------------------- input
+
+  let drag = null;
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.012));
+    else {
+      cam.x += e.deltaX / cam.s;
+      cam.y += e.deltaY / cam.s;
+      anim = null;
+      dirty = true;
+    }
+  }, { passive: false });
+  cv.addEventListener('pointerdown', (e) => {
+    const p = pick(e.clientX, e.clientY);
+    if (!$('arrange-pop').hidden) arrangeMenu(false);
+    const held = p && !p.f && p.head ? p.a : null;
+    drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false, area: held, ax: held ? held.x : 0, ay: held ? held.y : 0 };
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (drag) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (drag.moved && drag.area) {
+        const a = drag.area, to = magnet(a, drag.ax + dx / cam.s, drag.ay + dy / cam.s);
+        a.x = to.x;
+        a.y = to.y;
+        move = { a, gx: to.gx, gy: to.gy };
+        $('tip').hidden = true;
+        dirty = true;
+        return;
+      }
+      if (drag.moved) {
+        cam.x = drag.cx - dx / cam.s;
+        cam.y = drag.cy - dy / cam.s;
+        anim = null;
+        cv.classList.add('drag');
+        $('tip').hidden = true;
+        dirty = true;
+      }
+      return;
+    }
+    const p = pick(e.clientX, e.clientY);
+    const same = hover && p && hover.fi === p.fi && hover.bi === p.bi;
+    cv.style.cursor = p && !p.f && p.head ? 'move' : '';
+    hover = p;
+    if (!same) dirty = true;
+    showTip(p, e.clientX, e.clientY);
+  });
+  cv.addEventListener('pointerup', (e) => {
+    cv.classList.remove('drag');
+    const was = drag;
+    drag = null;
+    if (move) {
+      const a = move.a;
+      move = null;
+      if (a.x !== was.ax || a.y !== was.ay) {
+        undo.push({ key: S.view, unit: a.unit, x: was.ax, y: was.ay });
+        setPlace(S.view, a, a.x, a.y);
+        sync();
+      }
+      dirty = true;
+      return;
+    }
+    if (was && !was.moved) select(pick(e.clientX, e.clientY));
+  });
+  cv.addEventListener('pointerleave', () => {
+    hover = null;
+    $('tip').hidden = true;
+    dirty = true;
+  });
+  cv.addEventListener('dblclick', (e) => {
+    const p = pick(e.clientX, e.clientY);
+    if (p && p.f) focus(p.fi, -1);
+  });
+  window.addEventListener('resize', resize);
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      undoMove();
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      // arrows change the depth; with Cmd or Ctrl they change the context
+      e.preventDefault();
+      const way = e.key === 'ArrowRight' ? 1 : -1;
+      if (e.metaKey || e.ctrlKey) S.context = CONTEXT[S.view] = Math.max(0, Math.min(1, Math.round((S.context + way * 0.1) * 10) / 10));
+      else S.depth = Math.max(1, Math.min(4, S.depth + way));
+      sync();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') ($('help').hidden = true), arrangeMenu(false), select(null);
+    else if (k === '1') setView('pr');
+    else if (k === '2') setView('repo');
+    else if (k === 'b') setMode(S.mode === 'after' ? 'before' : 'after');
+    else if (k === 'c') (S.colours = !S.colours), sync();
+    else if (k === 'i') (S.imports = !S.imports), sync();
+    else if (k === 'm') (S.marks = !S.marks), sync();
+    else if (k === 'f') fit();
+    else if (k === '[' || k === ']') (S.depth = Math.max(1, Math.min(4, S.depth + (k === ']' ? 1 : -1)))), sync();
+    else if (k === 'r') resetMap();
+    else if (k === 'a') (S.authors = !S.authors), (S.only = -1), sync();
+    else if (k === 'g') (S.ai = !S.ai), sync();
+    else if (k === 'd') (S.folders = !S.folders), sync();
+    else if (k === 's') showSummary($('summary').hidden);
+    else if (k === 'n') step(1);
+    else if (k === 'p') step(-1);
+    else if (k === '+' || k === '=') zoomAt(W / 2, Hh / 2, 1.3);
+    else if (k === '-') zoomAt(W / 2, Hh / 2, 1 / 1.3);
+    else if (k === '?') $('help').hidden = !$('help').hidden;
+  });
+  for (const b of $('seg-view').children) b.onclick = () => setView(b.dataset.view);
+  for (const b of $('seg-mode').children) b.onclick = () => setMode(b.dataset.mode);
+  $('t-colours').onclick = () => ((S.colours = !S.colours), sync());
+  $('t-imports').onclick = () => ((S.imports = !S.imports), sync());
+  $('t-marks').onclick = () => ((S.marks = !S.marks), sync());
+  $('b-fit').onclick = () => fit();
+  $('summary-open').onclick = () => showSummary(true);
+  for (const id of ['r-depth', 'r-context']) $(id).addEventListener('change', (e) => e.target.blur());
+  $('r-depth').oninput = (e) => ((S.depth = Number(e.target.value)), sync());
+  $('r-context').oninput = (e) => ((S.context = CONTEXT[S.view] = Number(e.target.value) / 100), (dirty = true));
+  $('t-authors').onclick = () => ((S.authors = !S.authors), (S.only = -1), sync());
+  $('b-undo').onclick = () => undoMove();
+  $('t-ai').onclick = () => ((S.ai = !S.ai), sync());
+  $('t-folders').onclick = () => ((S.folders = !S.folders), sync());
+  let asked = null;
+  function arrangeMenu(open) {
+    const pop = $('arrange-pop');
+    pop.hidden = !open;
+    $('arrange-ask').hidden = true;
+    asked = null;
+    if (!open) return;
+    const at = $('b-arrange').getBoundingClientRect();
+    pop.style.top = at.bottom + 6 + 'px';
+    pop.style.left = Math.max(8, Math.min(W - 280, at.left)) + 'px';
+  }
+  $('b-arrange').onclick = () => arrangeMenu($('arrange-pop').hidden);
+  for (const b of $('arrange-pop').querySelectorAll('[data-by]')) {
+    b.onclick = () => {
+      // only the whole repo has a saved arrangement to lose
+      const mine = S.view === 'repo' && (Object.keys(saved.places).length || saved.labels.length);
+      if (mine) (asked = b.dataset.by), ($('arrange-ask').hidden = false);
+      else arrangeMenu(false), arrange(b.dataset.by);
+    };
+  }
+  $('arrange-yes').onclick = () => {
+    const by = asked;
+    arrangeMenu(false);
+    if (by) arrange(by);
+  };
+  $('arrange-no').onclick = () => arrangeMenu(false);
+  $('b-help').onclick = () => ($('help').hidden = !$('help').hidden);
+  $('help').onclick = () => ($('help').hidden = true);
+
+  // ---------------------------------------------------------------- start
+
+  const what = $('what');
+  if (M.api) {
+    const home = el('a', '', M.repo);
+    home.href = '/' + M.repo;
+    home.title = 'The whole repo';
+    what.append(home, ' · ');
+  } else what.append(M.repo + ' · ');
+  if (M.pr) {
+    const link = el('a', '', `#${M.pr.number} ${M.pr.title}`);
+    link.href = M.pr.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    what.append(link);
+  } else what.append(M.base === M.head ? `at ${M.head.slice(0, 8)}` : `${M.base.slice(0, 8)}..${M.head.slice(0, 8)}`);
+  function fromAddress() {
+    // #view=repo&mode=before&colours=0&at=path/to/file.py::name&zoom=3&sel=1 opens the page in that state
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('summary') === '0') ($('summary').hidden = true), ($('summary-open').hidden = false);
+    const alone = !D.layouts.pr.areas.length && D.layouts.repo; // no change to show: the whole repo is the picture
+    if (alone) ($('seg-view').hidden = true), ($('seg-mode').hidden = true), (CONTEXT.repo = 1);
+    setView((h.get('view') === 'repo' || alone) && D.layouts.repo ? 'repo' : 'pr', true);
+    if (h.get('mode') === 'before') S.mode = 'before';
+    for (const k of ['colours', 'imports', 'marks']) if (h.has(k)) S[k] = h.get(k) === '1';
+    if (h.has('depth')) S.depth = Math.max(1, Math.min(4, Number(h.get('depth')) || 3));
+    if (h.has('context')) S.context = CONTEXT[S.view] = Math.max(0, Math.min(1, Number(h.get('context')) / 100));
+    if (h.get('authors') === '1') S.authors = true;
+    if (h.get('ai') === '1') S.ai = true;
+    if (h.get('folders') === '0') S.folders = false;
+    if (h.has('arrange')) arrange(h.get('arrange')), fit(true);
+    if (h.has('at')) {
+      const [path, name] = h.get('at').split('::');
+      const fi = F.findIndex((f) => f.p === path), bi = fi >= 0 && name ? F[fi].B.findIndex((b) => b[BN] === name) : -1;
+      const p = fi >= 0 ? locate(fi, bi) : null;
+      if (p) {
+        const sp = p.b && spanOf(p.b), q = p.q0 + (sp ? K.HDR + sp[0] : 0), c = Math.floor(q / K.H);
+        cam.s = Number(h.get('zoom')) || 1;
+        cam.x = colX(p.a, c) - Number(h.get('left') || 300) / cam.s;
+        cam.y = colY(p.a, c) + (q - c * K.H) * K.RH - Number(h.get('top') || 90) / cam.s;
+        if (h.get('sel') === '1') select(p);
+      }
+    } else if (h.has('zoom')) zoomAt(W / 2, Hh / 2, Number(h.get('zoom')));
+    sync();
+  }
+
+  if (!D.layouts.repo) $('seg-view').hidden = true;
+  loadMap();
+  resize();
+  summary();
+  fromAddress();
+  window.addEventListener('hashchange', fromAddress);
+  requestAnimationFrame(frame);
+  window.prism = { state: S, cam, data: D, focus, setView, setMode, fit };
+})();

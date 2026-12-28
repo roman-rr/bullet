@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRism · __TITLE__</title>
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<header id="bar">
+  <b id="brand">PRism</b>
+  <span id="what"></span>
+  <span class="grow"></span>
+  <label class="rng" title="How deep to look: packages, files, functions, lines (left and right arrows)">Depth
+    <input id="r-depth" type="range" min="1" max="4" step="1" value="3"><span id="depth-name"></span></label>
+  <label class="rng" title="How strongly to show what the change did not touch (Cmd or Ctrl with the arrows)">Context
+    <input id="r-context" type="range" min="0" max="100" step="5" value="100"></label>
+  <span class="seg" id="seg-view">
+    <button data-view="pr" title="Only the files of this change (1)">Change</button>
+    <button data-view="repo" title="Every Python file, the change lit (2)">Repo</button>
+  </span>
+  <span class="seg" id="seg-mode">
+    <button data-mode="before" title="As the code was (B flips)">Before</button>
+    <button data-mode="after" title="As the code is now (B flips)">After</button>
+  </span>
+  <button class="tog" id="t-colours" title="Colour what the change did (C)">Colours</button>
+  <button class="tog" id="t-imports" title="Imports between packages that the change added or removed (I)">Imports</button>
+  <button class="tog" id="t-authors" title="Colour by who wrote most of each block (A)">Authors</button>
+  <button class="tog" id="t-folders" title="A colour for each top folder: on its name and on the frame of its packages (D)">Folders</button>
+  <button class="tog" id="t-ai" title="Hatch the code that meets a model or an agent (G)">AI</button>
+  <button id="b-arrange" title="Move the blocks of this view into parts. It can be undone; in the whole repo the result is saved">Rearrange by ▾</button>
+  <button class="tog" id="t-marks" title="Marks for sensitive paths and for tests (M)">Marks</button>
+  <button id="b-undo" title="Undo the last move of a package (Ctrl+Z)" disabled>Undo</button>
+  <button id="b-fit" title="Fit everything (F)">Fit</button>
+  <button id="b-help" title="Keys (?)">?</button>
+</header>
+<aside id="summary"></aside>
+<button id="summary-open" title="Show the summary (S)" hidden>›</button>
+<aside id="detail" hidden></aside>
+<div id="legend"></div>
+<div id="arrange-pop" hidden>
+  <button data-by="default"><b>Importance</b><small>the default: the packages most others import come first</small></button>
+  <button data-by="owner"><b>Owner</b><small>each person's packages together</small></button>
+  <button data-by="ai"><b>Models and agents</b><small>packages that meet a model set apart</small></button>
+  <div id="arrange-ask" hidden>
+    <p>Are you sure? This replaces the arrangement you saved. Undo brings it back.</p>
+    <button id="arrange-yes">Rearrange</button>
+    <button id="arrange-no">Cancel</button>
+  </div>
+</div>
+<div id="tip" hidden></div>
+<div id="help" hidden>
+  <h3>Keys</h3>
+  <table>
+    <tr><td>Two-finger scroll, or drag</td><td>move</td></tr>
+    <tr><td>Pinch, or Ctrl/Cmd + wheel, or + and −</td><td>zoom</td></tr>
+    <tr><td>F</td><td>fit everything</td></tr>
+    <tr><td>S</td><td>fold the summary away</td></tr>
+    <tr><td>1, 2</td><td>the change, the whole repo</td></tr>
+    <tr><td>← and →, or [ and ]</td><td>look less deep, deeper: packages, files, functions, lines</td></tr>
+    <tr><td>Cmd or Ctrl with ← and →</td><td>show less or more of what the change left alone</td></tr>
+    <tr><td>Drag a package by its name</td><td>put it anywhere; in the whole repo its place is kept</td></tr>
+    <tr><td>Ctrl+Z, or Undo</td><td>take the last move back</td></tr>
+    <tr><td>R</td><td>back to the default arrangement</td></tr>
+    <tr><td>A</td><td>colour by who wrote the code</td></tr>
+    <tr><td>G</td><td>hatch the code that meets a model or an agent</td></tr>
+    <tr><td>D</td><td>a colour for each top folder</td></tr>
+    <tr><td>Rearrange by</td><td>move the blocks of the view into parts: by importance, owner, or models and agents. Undo takes it back</td></tr>
+    <tr><td>B</td><td>flip before and after</td></tr>
+    <tr><td>C</td><td>colours on and off</td></tr>
+    <tr><td>I</td><td>import lines</td></tr>
+    <tr><td>M</td><td>marks</td></tr>
+    <tr><td>N, P</td><td>next and previous file of the change</td></tr>
+    <tr><td>Click</td><td>a block's code</td></tr>
+    <tr><td>Double click</td><td>fit that file</td></tr>
+    <tr><td>Esc</td><td>close</td></tr>
+  </table>
+  <p>A column holds files in path order. A brick is a function, a class, or the code between them. Its height is its number of lines. Zoom in and each line appears as a row, then as text.</p>
+</div>
+<script id="data" type="application/json">__DATA__</script>
+<script>/*__JS__*/</script>
+</body>
+</html>

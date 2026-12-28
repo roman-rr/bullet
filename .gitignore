@@ -1,0 +1,5 @@
+# Pictures and per-repo config hold the code and paths of the repo under review.
+local/
+__pycache__/
+*.pyc
+.DS_Store
