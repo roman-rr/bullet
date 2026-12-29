@@ -11,7 +11,10 @@ flipped in place.
 
 ## Run
 
-Python 3.12 or newer, git, and `gh` when you give a PR number. Nothing to install.
+Python 3.12 or newer, git, and `gh` when you give a PR number. A Python repo needs nothing installed.
+
+TypeScript and JavaScript are read with tree-sitter (`pip install tree-sitter tree-sitter-typescript`;
+the Docker image has it). Without it those files are drawn as one block each.
 
 ```sh
 python3 -m prism <path to a git clone> <PR number>          # needs gh, signed in for that repo
@@ -32,6 +35,8 @@ Instead of writing files, PRism can answer by address:
 | `/<repo>/pull/<number>` | a pull request |
 | `/<repo>/compare/<base>..<head>` | any two commits or branches |
 | `/<repo>` | the whole repo as it stands |
+
+Several repos: `PRISM_REPOS=<owner>/<a>,<owner>/<b>`, or `--repo` more than once.
 
 On this machine:
 
@@ -71,6 +76,13 @@ docker run -d --name prism -p 127.0.0.1:8642:8642 \
 
 Keys: `B` flips before and after, `C` turns colours off, `1` and `2` switch between the change and
 the whole repo, `M` shows marks (sensitive paths, tests, copies), `?` lists the rest.
+
+## How the repo grew
+
+On a served page, `T` or the Growth button turns the whole repo into a timeline. Every package keeps
+its place and fills up as it stood after each step of the main line; the colours inside are who added
+its lines, read from the commits each merge brought in. Drag the chart at the bottom, step with the
+arrows, or press space to play. It counts code files only, by package, not by function.
 
 ## How a block is matched
 

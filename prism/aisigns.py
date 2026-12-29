@@ -20,6 +20,15 @@ SDKS = {
     "pydantic_ai", "claude_agent_sdk", "agents", "autogen", "crewai", "semantic_kernel", "voyageai", "replicate",
     "together", "huggingface_hub", "tiktoken", "mcp", "fastmcp",
 }  # fmt: skip
+# the same for JavaScript and TypeScript: a package's name, or a scope ending in "/"
+JS_SDKS = {
+    "@anthropic-ai/sdk", "@anthropic-ai/claude-agent-sdk", "@anthropic-ai/bedrock-sdk", "@anthropic-ai/vertex-sdk",
+    "openai", "@google/generative-ai", "@google/genai", "@mistralai/mistralai", "cohere-ai", "groq-sdk", "ai",
+    "@ai-sdk/", "langchain", "@langchain/", "llamaindex", "ollama", "replicate", "together-ai", "voyageai",
+    "@huggingface/inference", "@huggingface/transformers", "@xenova/transformers", "@modelcontextprotocol/sdk",
+    "@aws-sdk/client-bedrock-runtime", "@aws-sdk/client-bedrock-agent-runtime", "tiktoken", "js-tiktoken",
+}  # fmt: skip
+JS_TOOL = re.compile(r"tool|registerTool")  # the call that declares a tool an agent can use
 HOSTS = (
     "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.mistral.ai", "api.groq.com",
     "api.cohere.com", "api.x.ai", "openrouter.ai", "api.voyageai.com", "api.together.xyz", "bedrock-runtime",
@@ -43,6 +52,10 @@ CALLS, MODEL, PROMPT, AGENT_TOOL, NEAR = "calls a model", "names a model", "prom
 
 def is_sdk(dotted: str, sdks: set[str]) -> bool:
     return any(dotted == s or dotted.startswith(s + ".") for s in sdks)
+
+
+def is_js_sdk(spec: str, sdks: set[str]) -> bool:
+    return any(spec.startswith(s) if s.endswith("/") else spec == s or spec.startswith(s + "/") for s in sdks)
 
 
 def _decorator_tail(node: ast.expr) -> str:

@@ -26,7 +26,7 @@ class Symbol:
     params: int
     own: str  # hash of its own code, nested symbols left out
     full: str  # hash of all its code, its name left out
-    node: ast.AST | None = field(default=None, repr=False)
+    node: object | None = field(default=None, repr=False)  # the reader's own tree of it
 
 
 @dataclass
@@ -111,6 +111,10 @@ def _digest(text: str) -> str:
     return hashlib.blake2b(text.encode(), digest_size=10).hexdigest()
 
 
+def same_hash(node: ast.AST) -> str:
+    return _digest(dump(node))
+
+
 def copy_hash(node: ast.AST) -> str:
     """Equal for two symbols that differ only in local names and literal values."""
     local: dict[str, int] = {}
@@ -178,7 +182,7 @@ def _statements(node: ast.AST) -> int:
     return sum(1 for sub in ast.walk(node) if isinstance(sub, ast.stmt)) - 1
 
 
-def parse(source: str, *, detail: bool = False) -> Parsed:
+def parse(source: str, *, detail: bool = False, path: str = "") -> Parsed:
     """detail=True also hashes every symbol and keeps its tree, for matching."""
     try:
         tree = ast.parse(source)

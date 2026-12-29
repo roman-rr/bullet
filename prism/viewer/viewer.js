@@ -30,7 +30,7 @@
     return hit;
   }
 
-  const S = { view: 'pr', mode: 'after', colours: true, imports: true, marks: false, depth: 3, context: 1, authors: false, only: -1, ai: false, folders: true };
+  const S = { view: 'pr', mode: 'after', colours: true, imports: true, marks: false, depth: 3, context: 1, authors: false, only: -1, ai: false, folders: true, growth: false };
   const CONTEXT = { pr: 0.3, repo: 1 }; // how strongly each view shows what the change left alone
   const PEOPLE = D.authors || [];
   const PALETTE = ['#56b4e9', '#e69f00', '#009e73', '#cc79a7', '#f0e442', '#0072b2', '#d55e00'];
@@ -95,8 +95,8 @@
 
   function progress() {
     const box = $('progress'), changed = F.filter((f) => f.st !== '=');
-    box.hidden = !changed.length;
-    if (!changed.length) return;
+    box.hidden = !changed.length || growthOn();
+    if (box.hidden) return;
     const all = changed.reduce((n, f) => n + weight(f), 0), did = changed.filter(seen);
     const share = Math.round((100 * did.reduce((n, f) => n + weight(f), 0)) / all);
     const packs = D.layouts.pr.areas.filter((a) => a.lit);
@@ -439,7 +439,184 @@
     return st === 3 || st === 5 ? statusColour(st) : base;
   }
 
+  // -- growth: every package after each step of the repo's main line, and who added its lines ---------
+
+  let G = null;
+  const growthOn = () => S.growth && G !== null;
+
+  async function loadGrowth() {
+    const raw = await (await fetch(M.api.replace('/api/view/', '/api/growth/'))).json();
+    const N = raw.steps.length, U = raw.units.length, P = raw.people.length;
+    const size = raw.units.map(() => new Int32Array(N)), who = raw.units.map(() => raw.people.map(() => new Float32Array(N)));
+    const total = raw.people.map(() => new Float32Array(N)), all = new Int32Array(N), touched = [];
+    const nowSize = new Int32Array(U), nowWho = raw.units.map(() => new Float32Array(P));
+    raw.steps.forEach((st, i) => {
+      for (const [u, d, writers] of st.u) {
+        nowSize[u] += d;
+        for (const [p, c] of writers) nowWho[u][p] += c;
+      }
+      touched.push(new Set(st.u.map((c) => c[0])));
+      for (let u = 0; u < U; u++) {
+        size[u][i] = nowSize[u];
+        let sum = 0;
+        for (let p = 0; p < P; p++) sum += who[u][p][i] = Math.max(0, nowWho[u][p]);
+        // a person's part of a package: their share of the lines added to the files still in it
+        if (sum > 0) for (let p = 0; p < P; p++) total[p][i] += (nowSize[u] * who[u][p][i]) / sum;
+        all[i] += nowSize[u];
+      }
+    });
+    let spare = PEOPLE.length;
+    G = {
+      n: N, steps: raw.steps, people: raw.people, size, who, total, all, touched, at: N - 1, playing: 0,
+      t: raw.steps.map((st) => st.t),
+      unit: new Map(raw.units.map((name, u) => [name, u])),
+      peak: size.map((row) => row.reduce((m, v) => Math.max(m, v), 1)),
+      top: all.reduce((m, v) => Math.max(m, v), 1),
+      colour: raw.people.map((name) => authorColour(PEOPLE.findIndex((p) => p.name === name) >= 0 ? PEOPLE.findIndex((p) => p.name === name) : spare++)),
+      order: raw.people.map((_, p) => p).sort((a, b) => total[b][N - 1] - total[a][N - 1]),
+    };
+  }
+
+  function setStep(i) {
+    if (!G) return;
+    G.at = Math.max(0, Math.min(G.n - 1, Math.round(i)));
+    const st = G.steps[G.at], lines = G.all[G.at];
+    $('g-date').textContent = new Date(st.t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    $('g-step').textContent = `step ${G.at + 1} of ${G.n} · ${lines.toLocaleString()} lines`;
+    $('g-title').textContent = st.s;
+    $('g-title').title = `${st.s}\n${G.people[st.w]} · ${st.c}`;
+    const box = $('g-people');
+    box.replaceChildren();
+    for (const p of G.order) {
+      const part = G.total[p][G.at];
+      if (part < 0.5) continue;
+      const one = el('span', ''), sw = el('i', '');
+      sw.style.background = G.colour[p];
+      one.append(sw, `${G.people[p]} ${Math.round(part).toLocaleString()} · ${Math.round((100 * part) / Math.max(1, lines))}%`);
+      box.append(one);
+    }
+    drawChart();
+    dirty = true;
+  }
+
+  function play(on) {
+    if (!G) return;
+    clearInterval(G.playing);
+    G.playing = 0;
+    if (on) {
+      if (G.at >= G.n - 1) setStep(0);
+      G.playing = setInterval(() => (G.at >= G.n - 1 ? play(false) : setStep(G.at + 1)), 45);
+    }
+    $('g-play').textContent = G.playing ? '❚❚' : '▶';
+  }
+
+  function drawChart() {
+    const chart = $('g-chart'), r = chart.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    if (!r.width) return;
+    if (chart.width !== Math.round(r.width * dpr)) (chart.width = Math.round(r.width * dpr)), (chart.height = Math.round(r.height * dpr));
+    const c = chart.getContext('2d'), w = r.width, h = r.height, N = G.n, foot = 15, span = Math.max(1, G.t[N - 1] - G.t[0]);
+    const xs = (i) => ((G.t[i] - G.t[0]) / span) * (w - 1), ys = (v) => h - foot - (v / G.top) * (h - foot - 4);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    let base = new Float32Array(N);
+    for (const p of G.order) {
+      // one person's band: a value holds until the next step
+      const top = base.map((v, i) => v + G.total[p][i]);
+      c.beginPath();
+      c.moveTo(xs(0), ys(top[0]));
+      for (let i = 1; i < N; i++) c.lineTo(xs(i), ys(top[i - 1])), c.lineTo(xs(i), ys(top[i]));
+      c.lineTo(w, ys(top[N - 1]));
+      c.lineTo(w, ys(base[N - 1]));
+      for (let i = N - 1; i > 0; i--) c.lineTo(xs(i), ys(base[i])), c.lineTo(xs(i), ys(base[i - 1]));
+      c.closePath();
+      c.fillStyle = mix('#2a2f36', G.colour[p], 0.8);
+      c.fill();
+      base = top;
+    }
+    c.font = '10px ui-monospace, Menlo, monospace';
+    c.fillStyle = '#7d8794';
+    const first = new Date(G.t[0] * 1000), month = new Date(first.getFullYear(), first.getMonth() + 1, 1);
+    for (; month.getTime() / 1000 < G.t[N - 1]; month.setMonth(month.getMonth() + 1)) {
+      const x = ((month.getTime() / 1000 - G.t[0]) / span) * (w - 1);
+      c.fillRect(Math.round(x), h - foot, 1, 4);
+      c.fillText(month.toLocaleDateString(undefined, { month: 'short' }), x + 3, h - 2);
+    }
+    c.fillText(`${Math.round(G.top / 1000).toLocaleString()}k lines`, 4, 12);
+    const x = Math.round(xs(G.at)) + 0.5;
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(x, 0);
+    c.lineTo(x, h - foot);
+    c.stroke();
+    c.fillStyle = '#ffffff';
+    c.beginPath();
+    c.arc(x, ys(G.all[G.at]), 3, 0, 6.3);
+    c.fill();
+  }
+
+  function scrub(e) {
+    const r = $('g-chart').getBoundingClientRect(), when = G.t[0] + ((e.clientX - r.left) / Math.max(1, r.width - 1)) * (G.t[G.n - 1] - G.t[0]);
+    let lo = 0, hi = G.n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (G.t[mid] <= when) lo = mid;
+      else hi = mid - 1;
+    }
+    play(false);
+    setStep(lo);
+  }
+
+  async function toggleGrowth(on) {
+    if (on && !G) {
+      try {
+        await loadGrowth();
+      } catch (e) {
+        return;
+      }
+    }
+    S.growth = on && G !== null;
+    $('growth').hidden = !S.growth;
+    if (S.growth) {
+      G.back = S.view;
+      if (D.layouts.repo && S.view !== 'repo') setView('repo', true);
+      setStep(G.at);
+    } else if (G) {
+      play(false);
+      if (G.back && G.back !== S.view) setView(G.back, true);
+    }
+    fit();
+    sync();
+  }
+
+  function drawGrowth(a) {
+    // a package as it stood at this step: filled as far as its lines then, in the colours of who added them
+    const s = cam.s, x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s, u = G.unit.get(a.unit), i = G.at;
+    const lines = u === undefined ? 0 : G.size[u][i], held = move && move.a === a, now = u !== undefined && G.touched[i].has(u);
+    ctx.globalAlpha = lines > 0 ? 1 : 0.3;
+    ctx.fillStyle = '#15181c';
+    ctx.fillRect(x, y, w, h);
+    if (lines > 0) {
+      const full = Math.max(2, (h * lines) / G.peak[u]);
+      let sum = 0, top = y + h;
+      for (const p of G.order) sum += G.who[u][p][i];
+      for (const p of G.order) {
+        const part = sum > 0 ? (full * G.who[u][p][i]) / sum : 0;
+        if (part <= 0) continue;
+        ctx.fillStyle = mix('#2a2f36', G.colour[p], 0.8);
+        ctx.fillRect(x, top - part, w, part);
+        top -= part;
+      }
+      if (sum <= 0) (ctx.fillStyle = '#3d444e'), ctx.fillRect(x, y + h - full, w, full);
+    }
+    ctx.strokeStyle = held || now ? '#ffffff' : C.areaLine;
+    ctx.lineWidth = held || now ? 2 : 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    ctx.globalAlpha = 1;
+  }
+
   function drawArea(a) {
+    if (growthOn()) return drawGrowth(a);
     const s = cam.s, x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s, block = S.depth === 1 && !a.stub, held = move && move.a === a;
     let fill = C.area, alpha = a.lit ? (a.done ? faint()[block ? 2 : 1] : 1) : (a.stub ? 0.3 : 0.07) + (a.stub ? 0.7 : 0.93) * S.context;
     if (block) {
@@ -521,7 +698,8 @@
     const free = (r, own, but) => !put.some((p) => p !== but && (hit(r, p.r) || (p.pole && hit(r, p.pole)))) && !(own && boxes.some((t) => t[4] !== own && hit(r, t)));
     // a name claims its letters and most of one more, so two names never read as one
     const rect = (x, base, n, size) => [x - 2, base - size * 0.74, x + (n + 0.75) * size * 0.61, base + size * 0.22];
-    const alphaOf = (a) => (a.lit ? (a.done ? faint()[3] : 1) : (a.stub ? 0.4 : 0.12) + (a.stub ? 0.6 : 0.88) * S.context);
+    const born = (a) => G.unit.has(a.unit) && G.size[G.unit.get(a.unit)][G.at] > 0;
+    const alphaOf = (a) => (growthOn() ? (born(a) ? 1 : 0.22) : a.lit ? (a.done ? faint()[3] : 1) : (a.stub ? 0.4 : 0.12) + (a.stub ? 0.6 : 0.88) * S.context);
     const fs = far ? 10 : Math.min(20, strip * 0.42), ch = fs * 0.61, drop = Math.max(4, Math.min(12, strip * 0.2));
     const up = Math.min(fs, Math.max(9.5, strip * 0.36)); // the size of a raised name
     const tickOf = (a) => (a.done ? '✓ ' : '');
@@ -558,8 +736,9 @@
         if (!done && room >= 3) place(a, x + 3, y + fs + 1, fs, '', a.name.slice(0, room - 1) + '…');
         continue;
       }
-      const base = y - drop;
-      if (free(rect(x, base, n, fs), a)) place(a, x, base, fs, '', a.name), (done = true);
+      const base = y - drop, prefix = a.unit.startsWith(a.band + '/') ? a.band + '/' : '';
+      if (prefix && free(rect(x, base, n + prefix.length, fs), a)) place(a, x, base, fs, prefix, a.name), (done = true);
+      else if (free(rect(x, base, n, fs), a)) place(a, x, base, fs, '', a.name), (done = true);
       for (let k = 1; k <= 4 && !done; k++) {
         const b = base - fs * 1.05 - 1 - (k - 1) * up * 1.22, pole = [x - 1, b, x + 2, y];
         if (free(rect(x, b, n, up), a) && free(pole)) place(a, x, b, up, '', a.name, pole), (done = true);
@@ -593,7 +772,14 @@
     }
     for (const a of seen) {
       const x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s;
-      if (S.depth === 1 && a.lit && !S.authors && w >= 110 && h >= 52) {
+      if (growthOn()) {
+        if (born(a) && w >= 84 && h >= (far ? 44 : 30)) {
+          // from far the name is laid over the block's first line, so the count goes under it
+          ctx.globalAlpha = 1;
+          ctx.font = `12px ${MONO}`;
+          halo(`${G.size[G.unit.get(a.unit)][G.at].toLocaleString()} lines`, x + (far ? 3 : 8), y + (far ? 28 : 18), '#e6edf3');
+        }
+      } else if (S.depth === 1 && a.lit && !S.authors && w >= 110 && h >= 52) {
         ctx.globalAlpha = alphaOf(a);
         ctx.font = `12px ${MONO}`;
         ctx.fillStyle = S.folders || (S.colours && (a.fresh || (a.plus + a.minus) / Math.max(1, a.rows) > 0.3)) ? 'rgba(0,0,0,.82)' : '#c9d1d9';
@@ -992,8 +1178,8 @@
       seen.push(a);
       drawArea(a);
     }
-    if (S.imports) drawEdges();
-    if (S.depth > 1) {
+    if (S.imports && !growthOn()) drawEdges();
+    if (S.depth > 1 && !growthOn()) {
       for (const a of seen) {
         for (const fi of a.files) drawFile(a, F[fi], L.place[fi][1]);
         drawGroups(a);
@@ -1045,7 +1231,8 @@
     const [bx0, by0, bx1, by1] = L.box;
     let to = target(bx0, by0, bx1, by1, 40);
     // room above the first row for the import lines, which rise a fixed height on the screen
-    if (S.imports && D.edges.length) to = target(bx0, by0 - 110 / to.s, bx1, by1, 40);
+    if (growthOn()) to = target(bx0, by0, bx1, by1 + 170 / to.s, 40); // room for the chart under the picture
+    else if (S.imports && D.edges.length) to = target(bx0, by0 - 110 / to.s, bx1, by1, 40);
     fitS = to.s;
     if (instant) Object.assign(cam, to), (dirty = true);
     else fly(to);
@@ -1614,6 +1801,8 @@
     $('t-authors').classList.toggle('on', S.authors);
     $('t-ai').classList.toggle('on', S.ai);
     $('t-folders').classList.toggle('on', S.folders);
+    $('t-growth').classList.toggle('on', S.growth);
+    $('t-growth').hidden = !M.api;
     $('t-authors').hidden = !PEOPLE.length;
     $('arrange-pop').querySelector('[data-by=owner]').hidden = !PEOPLE.length;
     $('b-undo').disabled = !undo.length;
@@ -1735,10 +1924,17 @@
     if (p && p.f) focus(p.fi, -1);
   });
   window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => growthOn() && drawChart());
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       undoMove();
+      return;
+    }
+    if (growthOn() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      if (e.key === ' ') play(!G.playing);
+      else play(false), setStep(G.at + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1));
       return;
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -1766,6 +1962,7 @@
     else if (k === 'r') resetMap();
     else if (k === 'a') (S.authors = !S.authors), (S.only = -1), sync();
     else if (k === 'g') (S.ai = !S.ai), sync();
+    else if (k === 't' && M.api) toggleGrowth(!S.growth);
     else if (k === 'd') (S.folders = !S.folders), sync();
     else if (k === 's') showSummary($('summary').hidden);
     else if (k === 'n') step(1);
@@ -1793,6 +1990,10 @@
   $('t-authors').onclick = () => ((S.authors = !S.authors), (S.only = -1), sync());
   $('b-undo').onclick = () => undoMove();
   $('t-ai').onclick = () => ((S.ai = !S.ai), sync());
+  $('t-growth').onclick = () => toggleGrowth(!S.growth);
+  $('g-play').onclick = () => play(!G.playing);
+  $('g-chart').addEventListener('pointerdown', (e) => ($('g-chart').setPointerCapture(e.pointerId), scrub(e)));
+  $('g-chart').addEventListener('pointermove', (e) => e.buttons && scrub(e));
   $('t-folders').onclick = () => ((S.folders = !S.folders), sync());
   let asked = null;
   function arrangeMenu(open) {
@@ -1866,6 +2067,7 @@
         if (h.get('sel') === '1') select(p);
       }
     } else if (h.has('zoom')) zoomAt(W / 2, Hh / 2, Number(h.get('zoom')));
+    if (h.get('growth') === '1' && M.api) toggleGrowth(true).then(() => h.has('step') && setStep(Number(h.get('step')) - 1));
     sync();
   }
 

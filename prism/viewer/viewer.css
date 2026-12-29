@@ -102,3 +102,12 @@ aside { position: fixed; top: 46px; bottom: 10px; background: rgba(20, 23, 27, .
 #help td { padding: 2px 14px 2px 0; vertical-align: top; }
 #help td:first-child { color: var(--dim); }
 #help p { color: var(--dim); margin: 10px 0 0; }
+#growth { position: fixed; left: 280px; right: 10px; bottom: 10px; z-index: 4; background: rgba(20, 23, 27, .95);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+#growth .top { display: flex; align-items: baseline; gap: 10px; color: var(--dim); white-space: nowrap; overflow: hidden; }
+#growth #g-play { padding: 0 8px; }
+#growth #g-date { color: var(--text); font-variant-numeric: tabular-nums; }
+#growth #g-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+#growth #g-people { display: flex; gap: 14px; font-variant-numeric: tabular-nums; }
+#growth #g-people i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+#growth canvas { display: block; width: 100%; height: 96px; margin-top: 6px; cursor: ew-resize; }

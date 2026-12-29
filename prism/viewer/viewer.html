@@ -18,7 +18,7 @@
     <input id="r-context" type="range" min="0" max="100" step="5" value="100"></label>
   <span class="seg" id="seg-view">
     <button data-view="pr" title="Only the files of this change (1)">Change</button>
-    <button data-view="repo" title="Every Python file, the change lit (2)">Repo</button>
+    <button data-view="repo" title="Every code file, the change lit (2)">Repo</button>
   </span>
   <span class="seg" id="seg-mode">
     <button data-mode="before" title="As the code was (B flips)">Before</button>
@@ -29,6 +29,7 @@
   <button class="tog" id="t-authors" title="Colour by who wrote most of each block (A)">Authors</button>
   <button class="tog" id="t-folders" title="A colour for each top folder: on its name and on the frame of its packages (D)">Folders</button>
   <button class="tog" id="t-ai" title="Hatch the code that meets a model or an agent (G)">AI</button>
+  <button class="tog" id="t-growth" title="How the repo grew, step by step on its main line (T)" hidden>Growth</button>
   <button id="b-arrange" title="Move the blocks of this view into parts. It can be undone; in the whole repo the result is saved">Rearrange by ▾</button>
   <button class="tog" id="t-marks" title="Marks for sensitive paths and for tests (M)">Marks</button>
   <button id="b-undo" title="Undo the last move of a package (Ctrl+Z)" disabled>Undo</button>
@@ -39,6 +40,14 @@
 <button id="summary-open" title="Show the summary (S)" hidden>›</button>
 <aside id="detail" hidden></aside>
 <div id="ctx" hidden></div>
+<div id="growth" hidden>
+  <div class="top">
+    <button id="g-play" title="Play or stop (space)">▶</button>
+    <b id="g-date"></b><span id="g-step"></span><span id="g-title"></span>
+    <span class="grow"></span><span id="g-people"></span>
+  </div>
+  <canvas id="g-chart"></canvas>
+</div>
 <div id="progress" hidden>
   <div class="top"><b id="p-pct">0%</b><span>reviewed</span><span id="p-detail"></span><button id="p-reset" title="Forget every review mark of this change" hidden>Reset</button></div>
   <div class="bar"><i id="p-fill"></i></div>
@@ -71,6 +80,7 @@
     <tr><td>G</td><td>hatch the code that meets a model or an agent</td></tr>
     <tr><td>D</td><td>a colour for each top folder</td></tr>
     <tr><td>Rearrange by</td><td>move the blocks of the view into parts: by importance, owner, or models and agents. Undo takes it back</td></tr>
+    <tr><td>T</td><td>how the repo grew: ← and → step through its main line, Shift for ten steps, space plays</td></tr>
     <tr><td>B</td><td>flip before and after</td></tr>
     <tr><td>C</td><td>colours on and off</td></tr>
     <tr><td>I</td><td>import lines</td></tr>

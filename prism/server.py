@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, render
+from . import __version__, growth, render
 from .conventions import Config
 from .gitio import Git, GitError
 from .model import Builder
@@ -193,6 +193,25 @@ class App:
         cached.write_bytes(page)
         return page
 
+    def growth(self, repo: Repo) -> bytes:
+        """The repo's packages after every step of its main line, for the page's Growth mode."""
+        head = repo.commit(repo.default_branch())
+        if not head:
+            raise GitError("the repo has no commits yet")
+        cached = self.data / "pictures" / repo.name / f"growth-{head[:12]}-{BUILD}.json"
+        if cached.exists():
+            return cached.read_bytes()
+        git = Git(str(repo.mirror))
+        try:
+            settings = self.data / f"{repo.name}.toml"
+            found = growth.history(git, head, Config.load(str(settings) if settings.exists() else None))
+        finally:
+            git.close()
+        out = json.dumps(found, separators=(",", ":")).encode()
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(out)
+        return out
+
     def pull(self, repo: Repo, number: int, fresh: bool) -> bytes:
         note = repo.refresh(self.token, number)
         facts = self._api(f"/repos/{repo.slug}/pulls/{number}") if repo.slug else None
@@ -252,6 +271,10 @@ class App:
                 return 204, "text/plain", b""
             if parts[0] == "api" and len(parts) == 3 and parts[1] == "view" and parts[2] in self.repos:
                 return self.view(method, parts[2], body)
+            if parts[0] == "api" and len(parts) == 3 and parts[1] == "growth" and parts[2] in self.repos:
+                with self.repos[parts[2]].lock:
+                    self.repos[parts[2]].ensure(self.token)
+                    return 200, "application/json", self.growth(self.repos[parts[2]])
             repo = self.repos.get(parts[0])
             if repo is None:
                 return 404, "text/html", PAGE.format(body=f"<p>No repo named {parts[0]!r} here. <a href='/'>See the list.</a></p>").encode()

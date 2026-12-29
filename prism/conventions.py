@@ -1,4 +1,4 @@
-"""What a path means in a Python project, read from its structure, names and extensions."""
+"""What a path means in a project, read from its structure, names and extensions."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 
-TEST_DIRS = {"tests", "test", "testing"}
+TEST_DIRS = {"tests", "test", "testing", "__tests__", "__mocks__", "e2e", "cypress"}
+CODE_EXT = {"py", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"}
 DOC_EXT = {"md", "rst", "txt", "adoc"}
 CONFIG_EXT = {"toml", "yaml", "yml", "json", "ini", "cfg", "tf", "tfvars", "env", "lock", "conf"}
 
@@ -22,7 +23,10 @@ ADMIN = {"admin", "superuser", "sudo"}
 DEPLOY = {"terraform", "helm", "k8s", "kubernetes", "deploy", "deployment", "deployments"}
 SETTINGS = {"settings", "config", "configuration", "conf", "constants", "defaults"}
 DATA_MODEL = {"models", "schema", "schemas"}
-DEPENDENCIES = {"pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock"}
+DEPENDENCIES = {
+    "pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock",
+    "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+}  # fmt: skip
 
 
 @dataclass
@@ -61,15 +65,17 @@ def kind_of(path: str) -> str:
     name = parts[-1]
     ext = _ext(name)
     in_tests = any(p in TEST_DIRS for p in parts[:-1])
-    if ext == "py" and (in_tests or name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"):
+    if ext == "py" and (name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"):
         return "test"
-    if in_tests:
+    if in_tests or (ext in CODE_EXT and re.search(r"\.(test|spec)\.[a-z]+$", name)):
         return "test"
     if "migrations" in parts[:-1] or "alembic" in parts[:-1] or ext == "sql":
         return "migration"
     if ext in DOC_EXT or parts[0] == "docs":
         return "doc"
-    if ext == "py":
+    if ext in CODE_EXT and re.search(r"\.config\.[a-z]+$", name):
+        return "config"
+    if ext in CODE_EXT:
         return "code"
     if ext in CONFIG_EXT or name.startswith(("Dockerfile", "docker-compose", "Makefile")) or parts[0] == ".github":
         return "config"
@@ -134,6 +140,8 @@ def detect_roots(paths: list[str], config: Config) -> list[str]:
     for candidate in ("src/", "lib/"):
         if candidate not in roots and any(p.startswith(candidate) and p.endswith(".py") for p in paths):
             roots.append(candidate)
+    if "src/" not in roots and any(p.startswith("src/") and _ext(p) in CODE_EXT for p in paths):
+        roots.append("src/")
     return [*roots, ""]
 
 
@@ -156,8 +164,9 @@ def place(path: str, roots: list[str], depth: int = 2) -> tuple[str, str]:
 
 
 def module_of(path: str, roots: list[str]) -> str | None:
+    """A file's name as other files import it: dotted for Python, the path without its extension otherwise."""
     if not path.endswith(".py"):
-        return None
+        return path.rsplit(".", 1)[0] if _ext(path) in CODE_EXT else None
     parts = strip_root(path, roots)[:-3].split("/")
     if parts[-1] == "__init__":
         parts = parts[:-1]

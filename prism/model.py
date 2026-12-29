@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-from . import conventions, pycode
+from . import conventions, pycode, readers, tscode
 from .conventions import Config
 from .gitio import Git
 
@@ -150,8 +151,9 @@ class Builder:
         self.config = config
         self.files: list[FileRec] = []
         self.by_path: dict[str, FileRec] = {}
-        self._fast: dict[str, pycode.Parsed] = {}
-        self._detail: dict[str, pycode.Parsed] = {}
+        self._fast: dict[tuple, pycode.Parsed] = {}
+        self._detail: dict[tuple, pycode.Parsed] = {}
+        self._alias: dict[int, list] = {}
         self._text: dict[str, str | None] = {}
         self.unit_fanin: dict[str, int] = {}
 
@@ -162,19 +164,18 @@ class Builder:
             self._text[sha] = decode(self.git.blob(sha))
         return self._text[sha]
 
-    def fast(self, sha: str) -> pycode.Parsed:
-        if sha not in self._fast:
-            source = self.text(sha)
-            self._fast[sha] = pycode.parse(source) if source is not None else pycode.Parsed(ok=False)
-        return self._fast[sha]
+    def _read(self, store: dict, path: str, sha: str, detail: bool) -> pycode.Parsed:
+        reader, key = readers.for_path(path), (sha, path.rsplit(".", 1)[-1])
+        if key not in store:
+            source = self.text(sha) if reader else None
+            store[key] = reader.parse(source, detail=detail, path=path) if source is not None else pycode.Parsed(ok=False)
+        return store[key]
 
-    def detail(self, sha: str) -> pycode.Parsed:
-        if sha not in self._detail:
-            source = self.text(sha)
-            self._detail[sha] = (
-                pycode.parse(source, detail=True) if source is not None else pycode.Parsed(ok=False)
-            )
-        return self._detail[sha]
+    def fast(self, path: str, sha: str) -> pycode.Parsed:
+        return self._read(self._fast, path, sha, False)
+
+    def detail(self, path: str, sha: str) -> pycode.Parsed:
+        return self._read(self._detail, path, sha, True)
 
     # -- the model ---------------------------------------------------------------
 
@@ -195,7 +196,7 @@ class Builder:
         if whole_repo:
             touched = {f.path for f in self.files}
             for path in sorted(self.head_tree):
-                if path.endswith(".py") and path not in touched:
+                if path not in touched and readers.for_path(path):
                     self._untouched_file(path)
         self._copies(added)
         for rec in self.files:
@@ -254,28 +255,38 @@ class Builder:
                 parts.pop()
             return None
 
-        code = [f for f in self.files if f.path.endswith(".py") and f.path in self.head_tree and f.kind != "test"]
+        code = [f for f in self.files if readers.for_path(f.path) and f.path in self.head_tree and f.kind != "test"]
+        known, alias = set(modules), self._aliases(self.head_tree)
+        js_sdks = aisigns.JS_SDKS | set(self.config.ai_sdks)
         sdk_names: dict[str, set[str]] = {}
         callers: set[str] = set()
         hinted: set[str] = set()
         for rec in code:
-            parsed = self.fast(self.head_tree[rec.path])
+            python = rec.path.endswith(".py")
+            parsed = self.fast(rec.path, self.head_tree[rec.path])
             names = set()
             for imp in parsed.imports:
-                if imp.level == 0 and aisigns.is_sdk(imp.module, sdks):
+                if (imp.level == 0 and aisigns.is_sdk(imp.module, sdks)) if python else aisigns.is_js_sdk(imp.module, js_sdks):
                     names.update(imp.bound)
             sdk_names[rec.path] = names
             source = self.text(self.head_tree[rec.path]) or ""
             if aisigns.HINT.search(source) or "prompt" in rec.path.rsplit("/", 1)[-1].lower():
                 hinted.add(rec.path)
-            reaches_out = any(imp.level == 0 and imp.module.split(".")[0] in aisigns.CLIENTS for imp in parsed.imports)
+            # JavaScript can call an address with no import at all; Python needs a client
+            reaches_out = not python or any(imp.level == 0 and imp.module.split(".")[0] in aisigns.CLIENTS for imp in parsed.imports)
             if names or (reaches_out and any(host in source for host in hosts)):
                 callers.add(rec.path)
         for rec in code:
-            parsed = self.fast(self.head_tree[rec.path])
+            python = rec.path.endswith(".py")
+            parsed = self.fast(rec.path, self.head_tree[rec.path])
             package = rec.module if rec.path.endswith("/__init__.py") else (rec.module or "").rpartition(".")[0]
             near: set[str] = set()
             for imp in parsed.imports:
+                if not python:
+                    target = modules.get(tscode.resolve(imp.module, rec.path, known, alias) or "")
+                    if target in callers and target != rec.path:
+                        near.update(imp.bound)
+                    continue
                 base = imp.module
                 if imp.level:
                     up = package.split(".") if package else []
@@ -293,7 +304,10 @@ class Builder:
                 continue
             source = self.text(self.head_tree[rec.path]) or ""
             try:
-                found = aisigns.hits(ast.parse(source), sdk_names[rec.path], near, hosts)
+                if python:
+                    found = aisigns.hits(ast.parse(source), sdk_names[rec.path], near, hosts)
+                else:
+                    found = tscode.signs(source, rec.path, sdk_names[rec.path], near, hosts)
             except (SyntaxError, ValueError, RecursionError):
                 continue
             if "prompt" in rec.path.rsplit("/", 1)[-1].lower():
@@ -314,7 +328,7 @@ class Builder:
                 }
                 rec.ai_changed = sorted(written)
         for rec in self.files:  # prompts kept outside Python: a template or a text file named for it
-            if not rec.path.endswith(".py") and "prompt" in rec.path.lower() and rec.kind != "test":
+            if not readers.for_path(rec.path) and "prompt" in rec.path.lower() and rec.kind != "test":
                 rec.ai, rec.ai_tags = 2, [aisigns.PROMPT]
                 rec.ai_changed = [aisigns.PROMPT] if rec.touched and rec.status != "D" else []
                 for block in rec.blocks:
@@ -368,7 +382,7 @@ class Builder:
         sha = self.head_tree[path]
         source = self.text(sha) or ""
         rec.lines = rec.rows = source.count("\n") + (1 if source and not source.endswith("\n") else 0)
-        parsed = self.fast(sha)
+        parsed = self.fast(path, sha)
         rec.parse = "ok" if parsed.ok else "error"
         for sym in parsed.symbols:
             span = (sym.start - 1, min(sym.end, rec.rows))
@@ -399,8 +413,8 @@ class Builder:
         rec.lines = len(head_lines) if new else len(base_lines)
         rec.plus = row_status.count("+")
         rec.minus = row_status.count("-")
-        is_py = path.endswith(".py")
-        if len(row_status) > BULK_ROWS and not is_py:
+        reader = readers.for_path(path)
+        if len(row_status) > BULK_ROWS and not reader:
             rec.bulk = True
             rec.rows = BULK_SHOWN
             self._file_block(rec, status)
@@ -410,12 +424,13 @@ class Builder:
         rec.head_row = head_row
         rec.text = [line[:LINE_CHARS] for line in text]
         rec.indents, rec.lengths = pycode.line_shapes(text)
-        if not is_py:
+        if not reader:
             self._file_block(rec, status)
             return
 
-        before = self.detail(base_sha) if base_sha else pycode.Parsed(ok=True)
-        after = self.detail(head_sha) if head_sha else pycode.Parsed(ok=True)
+        # a file that changed its language with its name has no "before" to match against
+        before = self.detail(old, base_sha) if base_sha and readers.for_path(old) is reader else pycode.Parsed(ok=True)
+        after = self.detail(new, head_sha) if head_sha else pycode.Parsed(ok=True)
         if not (before.ok and after.ok):
             rec.parse = "error"
             self._file_block(rec, status)
@@ -527,11 +542,14 @@ class Builder:
             )
 
         # an identical body somewhere else
-        by_body: dict[tuple[bool, str], list[Block]] = {}
+        def body(block: Block) -> tuple:
+            return (readers.for_path(block.file.path), block.kind == "class", block.symbol.full)
+
+        by_body: dict[tuple, list[Block]] = {}
         for block in removed:
-            by_body.setdefault((block.kind == "class", block.symbol.full), []).append(block)
+            by_body.setdefault(body(block), []).append(block)
         for target in sorted(added, key=order):
-            free = [c for c in by_body.get((target.kind == "class", target.symbol.full), []) if c.status == "removed"]
+            free = [c for c in by_body.get(body(target), []) if c.status == "removed"]
             if not free:
                 continue
             same_name = [c for c in free if c.name == target.name]
@@ -545,12 +563,13 @@ class Builder:
         right = [b for b in added if b.status == "added"]
         if not left or not right:
             return
-        shapes = {id(b): pycode.shingles(b.symbol.node) for b in (*left, *right)}
+        lang = {id(b): readers.for_path(b.file.path) for b in (*left, *right)}
+        shapes = {id(b): lang[id(b)].shingles(b.symbol.node) for b in (*left, *right)}
         pairs: list[tuple[bool, float, tuple, tuple, Block, Block]] = []
         for source in left:
             s_set, s_len = shapes[id(source)]
             for target in right:
-                if (source.kind == "class") != (target.kind == "class"):
+                if (source.kind == "class") != (target.kind == "class") or lang[id(source)] is not lang[id(target)]:
                     continue
                 t_set, t_len = shapes[id(target)]
                 both = len(s_set & t_set)
@@ -575,7 +594,7 @@ class Builder:
             return
         def shape(block: Block) -> tuple:
             # a pasted copy keeps its number of lines and its nesting; cheap to compare across the whole repo
-            return (block.kind == "class", block.symbol.end - block.symbol.start, block.symbol.nesting)
+            return (readers.for_path(block.file.path), block.kind == "class", block.symbol.end - block.symbol.start, block.symbol.nesting)
 
         wanted = {shape(b) for b in fresh}
         pool: dict[tuple, list[Block]] = {}
@@ -594,16 +613,16 @@ class Builder:
 
         def digest(block: Block) -> str:
             if id(block) not in hashes:
-                node = block.symbol.node
+                node, reader = block.symbol.node, readers.for_path(block.file.path)
                 if node is None:  # an untouched file was read without its trees
-                    again = self.detail(self.head_tree[block.file.path])
+                    again = self.detail(block.file.path, self.head_tree[block.file.path])
                     node = next((s.node for s in again.symbols if s.qual == block.name), None)
                 if node is None:
                     hashes[id(block)] = f"?{id(block)}"
                 elif block.kind == "class":  # a class's field names are its meaning: only an identical one is a copy
-                    hashes[id(block)] = pycode._digest(pycode.dump(node))
+                    hashes[id(block)] = reader.same_hash(node)
                 else:
-                    hashes[id(block)] = pycode.copy_hash(node)
+                    hashes[id(block)] = reader.copy_hash(node)
             return hashes[id(block)]
 
         for block in sorted(fresh, key=lambda b: (b.file.path, b.after[0])):
@@ -621,14 +640,11 @@ class Builder:
 
     # -- imports ---------------------------------------------------------------
 
-    def _edges(self, tree: dict[str, str]) -> dict[tuple[str, str], bool]:
-        """(importing module, imported module) -> True when every such import sits inside a function."""
-        modules: dict[str, str] = {}
-        for path in tree:
-            name = conventions.module_of(path, self.roots)
-            if name:
-                modules[name] = path
+    def _edges(self, tree: dict[str, str]) -> tuple[dict[tuple[str, str], bool], dict[str, str]]:
+        """(importing module, imported module) -> True when every such import sits inside a function; and module -> path."""
+        modules = {name: path for path in tree if (name := conventions.module_of(path, self.roots))}
         known = set(modules)
+        alias = self._aliases(tree)
 
         def resolve(dotted: str) -> str | None:
             parts = dotted.split(".")
@@ -641,48 +657,53 @@ class Builder:
 
         edges: dict[tuple[str, str], bool] = {}
         for name, path in modules.items():
-            parsed = self.fast(tree[path])
+            parsed = self.fast(path, tree[path])
             if not parsed.ok:
                 continue
+            python = path.endswith(".py")
             package = name if path.endswith("/__init__.py") else name.rpartition(".")[0]
             for imp in parsed.imports:
-                base = imp.module
-                if imp.level:
-                    up = package.split(".") if package else []
-                    up = up[: len(up) - (imp.level - 1)] if imp.level > 1 else up
-                    base = ".".join([*up, imp.module] if imp.module else up)
-                targets = {resolve(f"{base}.{n}") if base else resolve(n) for n in imp.names} if imp.names else {resolve(base)}
+                if not python:
+                    targets = {tscode.resolve(imp.module, path, known, alias)}
+                else:
+                    base = imp.module
+                    if imp.level:
+                        up = package.split(".") if package else []
+                        up = up[: len(up) - (imp.level - 1)] if imp.level > 1 else up
+                        base = ".".join([*up, imp.module] if imp.module else up)
+                    targets = {resolve(f"{base}.{n}") if base else resolve(n) for n in imp.names} if imp.names else {resolve(base)}
                 for target in targets:
                     if target and target != name:
                         key = (name, target)
                         edges[key] = edges.get(key, True) and imp.lazy
-        return edges
+        return edges, modules
+
+    def _aliases(self, tree: dict[str, str]) -> list:
+        """The import aliases a tree's tsconfig files declare."""
+        if id(tree) not in self._alias:
+            configs = [p for p in tree if p.count("/") <= 2 and re.fullmatch(r"(tsconfig[^/]*|jsconfig)\.json", p.rsplit("/", 1)[-1])]
+            self._alias[id(tree)] = tscode.aliases({p: self.text(tree[p]) or "" for p in configs})
+        return self._alias[id(tree)]
 
     def _imports(self) -> list[dict]:
-        before = self._edges(self.base_tree)
-        after = self._edges(self.head_tree)
+        before, before_paths = self._edges(self.base_tree)
+        after, after_paths = self._edges(self.head_tree)
         by_module = {f.module: f for f in self.files if f.module}
 
-        def home(module: str, tree: dict[str, str]) -> tuple[str, str]:
+        def home(module: str, paths: dict[str, str]) -> tuple[str, str]:
             rec = by_module.get(module)
             if rec is not None:
                 return rec.unit, rec.kind
-            path = module.replace(".", "/") + ".py"
-            if path not in tree:
-                path = module.replace(".", "/") + "/__init__.py"
-            for root in self.roots:
-                if root + path in tree:
-                    path = root + path
-                    break
+            path = paths.get(module, module)
             return conventions.place(path, self.roots, self.config.unit_depth)[1], conventions.kind_of(path)
 
         importers: dict[str, set[str]] = {}
         used_by: dict[str, set[str]] = {}
         for (src, dst), _lazy in after.items():
-            src_unit, src_kind = home(src, self.head_tree)
+            src_unit, src_kind = home(src, after_paths)
             if src_kind != "test":
                 importers.setdefault(dst, set()).add(src)
-                dst_unit = home(dst, self.head_tree)[0]
+                dst_unit = home(dst, after_paths)[0]
                 if dst_unit != src_unit:
                     used_by.setdefault(dst_unit, set()).add(src_unit)
         self.unit_fanin = {unit: len(users) for unit, users in used_by.items()}
@@ -697,10 +718,10 @@ class Builder:
 
         pairs: dict[tuple[str, str], dict] = {}
 
-        def count(edges, tree, side: str) -> None:
+        def count(edges, paths, side: str) -> None:
             for (src, dst), lazy in edges.items():
-                src_unit, src_kind = home(src, tree)
-                dst_unit, _ = home(dst, tree)
+                src_unit, src_kind = home(src, paths)
+                dst_unit, _ = home(dst, paths)
                 if src_unit == dst_unit or src_kind == "test":
                     continue
                 pair = pairs.setdefault((src_unit, dst_unit), {"before": 0, "after": 0, "mods": []})
@@ -709,8 +730,8 @@ class Builder:
                 if (src, dst) not in other:
                     pair["mods"].append([src, dst, "-" if side == "before" else "+", lazy])
 
-        count(before, self.base_tree, "before")
-        count(after, self.head_tree, "after")
+        count(before, before_paths, "before")
+        count(after, after_paths, "after")
         return [
             {"from": src, "to": dst, **pair}
             for (src, dst), pair in sorted(pairs.items())

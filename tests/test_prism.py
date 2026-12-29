@@ -9,7 +9,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from prism import conventions, layout, render
+from prism import conventions, growth, layout, render, tscode
 from prism.conventions import Config
 from prism.gitio import Git
 from prism.model import Builder, union_rows
@@ -192,6 +192,122 @@ class EndToEnd(unittest.TestCase):
         units = [a["unit"] for a in layout.build(self.built["files"], (), rank)["areas"]]
         self.assertEqual(units[-1], "tests")
         self.assertLess(units.index("pkg/store"), units.index("pkg/core"))  # core imports store, nothing imports core
+
+
+FORMAT = """\
+export function format(cents: number, sign = "$"): string {
+  const whole = Math.floor(cents / 100);
+  const rest = String(cents % 100).padStart(2, "0");
+  if (whole > 999) {
+    return sign + whole.toLocaleString() + "." + rest;
+  }
+  return sign + whole + "." + rest;
+}
+"""
+TAX = """\
+export function withTax(cents: number, rate: number): number {
+  const tax = Math.round(cents * rate);
+  return cents + tax;
+}
+"""
+CART = """\
+import { useState } from "react";
+import { format } from "./price";
+
+/** The basket. */
+export const Cart = ({ items }: { items: number[] }) => {
+  const [open, setOpen] = useState(false);
+  const onAdd = () => {
+    setOpen(true);
+  };
+  const sum = items.reduce((a, b) => a + b, 0);
+  return <button onClick={onAdd}>{format(sum)}</button>;
+};
+"""
+
+
+@unittest.skipUnless(tscode.READY, "tree-sitter is not installed")
+class TypeScript(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        repo = Repo(Path(cls.tmp.name))
+        cls.base = repo.write(
+            {
+                "tsconfig.json": '{\n  // aliases\n  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./src/*"] } },\n}\n',
+                "vite.config.ts": "export default { plugins: [] };\n",
+                "src/features/cart/price.ts": TAX + "\n" + FORMAT,
+                "src/features/cart/Cart.tsx": CART,
+                "src/features/cart/Cart.test.tsx": 'import { Cart } from "./Cart";\n\ntest("shows the sum", () => {\n  expect(Cart).toBeDefined();\n});\n',
+                "src/lib/api.ts": "export const api = {\n  get(id: string) {\n    return fetch(`/items/${id}`);\n  },\n  save: async (item: unknown) => {\n    await fetch(\"/items\", { method: \"POST\", body: JSON.stringify(item) });\n  },\n};\n",
+            }
+        )
+        cls.head = repo.write(
+            {
+                "src/features/cart/price.ts": TAX.replace("return cents + tax;", "return cents + tax + 1;"),
+                "src/features/cart/Cart.tsx": CART.replace('"./price"', '"@/lib/format"'),
+                "src/features/cart/Cart.test.tsx": 'import { Cart } from "./Cart";\n\ntest("shows the sum", () => {\n  expect(Cart).toBeTruthy();\n});\n',
+                "src/lib/format.ts": FORMAT,
+                "src/lib/ask.ts": 'import Anthropic from "@anthropic-ai/sdk";\n\nexport async function ask(text: string) {\n  const client = new Anthropic();\n  return client.messages.create({ model: "claude-sonnet-4-5", max_tokens: 100, messages: [{ role: "user", content: text }] });\n}\n',
+                "src/features/checkout/Checkout.tsx": 'import { api } from "@/lib/api";\nimport { ask } from "@/lib/ask";\n\nexport function Checkout() {\n  const pay = async () => {\n    await api.save({});\n    await ask("thanks");\n  };\n  return <button onClick={pay}>Pay</button>;\n}\n',
+            }
+        )
+        git = Git(cls.tmp.name)
+        cls.built = Builder(git, cls.base, cls.head, Config()).build(cache=False)
+        git.close()
+        cls.files = {f.path: f for f in cls.built["files"]}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def blocks(self, path: str) -> dict[str, str]:
+        return {b.name: b.status for b in self.files[path].blocks if b.kind in ("function", "method", "class")}
+
+    def test_a_typescript_file_is_read_into_its_functions(self):
+        self.assertEqual(self.blocks("src/features/cart/Cart.tsx"), {"Cart": "unchanged", "Cart.onAdd": "unchanged"})
+        self.assertEqual(self.blocks("src/lib/api.ts"), {"api": "unchanged", "api.get": "unchanged", "api.save": "unchanged"})
+        self.assertEqual(self.blocks("src/features/cart/Cart.test.tsx"), {"shows the sum": "changed"})
+        cart = next(b for b in self.files["src/features/cart/Cart.tsx"].blocks if b.name == "Cart")
+        self.assertEqual(cart.lines, (4, 12))  # the comment right above belongs to it
+
+    def test_paths_say_what_a_typescript_file_is(self):
+        kinds = {path: rec.kind for path, rec in self.files.items()}
+        self.assertEqual((kinds["src/features/cart/Cart.tsx"], kinds["src/features/cart/Cart.test.tsx"], kinds["vite.config.ts"]), ("code", "test", "config"))
+        self.assertEqual((self.files["src/features/cart/Cart.tsx"].unit, self.files["src/lib/api.ts"].unit), ("features/cart", "lib"))
+
+    def test_a_moved_and_a_changed_function_are_told_apart(self):
+        self.assertEqual(self.blocks("src/lib/format.ts"), {"format": "moved"})
+        self.assertEqual(self.blocks("src/features/cart/price.ts"), {"withTax": "changed", "format": "moved_out"})
+
+    def test_imports_follow_relative_paths_and_aliases(self):
+        firsts = {(e["from"], e["to"]) for e in self.built["edges"] if e["before"] == 0}
+        self.assertEqual(firsts, {("features/cart", "lib"), ("features/checkout", "lib")})
+        self.assertTrue(self.files["src/features/cart/Cart.tsx"].tested)
+
+    def test_code_that_meets_a_model_is_marked_in_typescript_too(self):
+        self.assertEqual((self.files["src/lib/ask.ts"].ai, self.files["src/features/checkout/Checkout.tsx"].ai, self.files["src/lib/api.ts"].ai), (2, 1, 0))
+
+
+class Growth(unittest.TestCase):
+    def test_every_step_of_the_main_line_gives_the_lines_and_who_added_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(Path(tmp))
+            repo.write({"pkg/__init__.py": "", "pkg/a.py": _body("alpha", 3), "README.md": "not code\n"})
+            repo.git("checkout", "-q", "-b", "feat")
+            (Path(tmp) / "pkg" / "b.py").write_text(_body("beta", 4))
+            repo.git("add", "-A")
+            repo.git("-c", "user.name=other", "commit", "-q", "-m", "b")
+            repo.git("checkout", "-q", "main")
+            repo.git("merge", "-q", "--no-ff", "feat", "-m", "Merge pull request #7 from x/feat\n\nAdd beta")
+            git = Git(tmp)
+            found = growth.history(git, repo.git("rev-parse", "HEAD").strip(), Config())
+            git.close()
+        first, second = found["steps"]
+        a, b = len(_body("alpha", 3).splitlines()), len(_body("beta", 4).splitlines())
+        self.assertEqual((found["units"], found["people"]), (["pkg"], ["t", "other"]))
+        self.assertEqual((first["u"], second["u"]), ([[0, a, [[0, a]]]], [[0, b, [[1, b]]]]))  # the merge's lines are its writer's, not the merger's
+        self.assertEqual(second["s"], "#7 Add beta")
 
 
 class Served(unittest.TestCase):
