@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         "made": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "version": __version__,
     }
-    data = render.payload(built["files"], built["edges"], meta, built["unit_fanin"], built["authors"])
+    data = render.payload(built["files"], built["edges"], meta, built["unit_fanin"], built["authors"], built["new_dirs"])
     stem = f"{name}-pr{pr['number']}" if pr else f"{name}-{base[:8]}-{head[:8]}"
     out = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "local" / "out" / f"{stem}.html"
     out.parent.mkdir(parents=True, exist_ok=True)

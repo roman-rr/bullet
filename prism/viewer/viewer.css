@@ -43,6 +43,10 @@ aside { position: fixed; top: 46px; bottom: 10px; background: rgba(20, 23, 27, .
 #summary h4 { margin: 12px 0 4px; font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase;
   letter-spacing: .06em; }
 #summary h4:first-of-type { margin-top: 0; }
+#summary h4 { cursor: pointer; user-select: none; }
+#summary h4::before { content: '▾'; display: inline-block; width: 12px; color: var(--faint); }
+#summary h4.shut::before { content: '▸'; }
+#summary h4:hover { color: var(--text); }
 #summary .row { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; }
 #summary .row b { font-weight: 600; font-variant-numeric: tabular-nums; }
 #summary .pick { cursor: pointer; border-radius: 4px; padding: 1px 4px; margin: 0 -4px; }
@@ -52,6 +56,7 @@ aside { position: fixed; top: 46px; bottom: 10px; background: rgba(20, 23, 27, .
 #summary .row b.key { font: 600 11px ui-monospace, Menlo, monospace; color: var(--text); }
 #summary .sub { color: var(--dim); }
 #summary .sub a { color: var(--added); }
+#summary .name .sub { font-weight: 400; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .sw.ghost { background: transparent !important; border: 1.5px dashed; }
 #detail header { position: sticky; top: 0; background: #14171b; border-bottom: 1px solid var(--line); padding: 9px 12px; }
@@ -77,9 +82,20 @@ aside { position: fixed; top: 46px; bottom: 10px; background: rgba(20, 23, 27, .
   padding: 6px 9px; max-width: 460px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
 #tip .t { font: 600 12px ui-monospace, Menlo, monospace; word-break: break-all; }
 #tip .s { color: var(--dim); }
-#legend { position: fixed; left: 10px; bottom: 10px; z-index: 4; background: rgba(20, 23, 27, .92); border: 1px solid var(--line);
-  border-radius: 8px; padding: 6px 10px; display: flex; gap: 12px; flex-wrap: wrap; max-width: calc(100vw - 20px); color: var(--dim); }
-#legend span { white-space: nowrap; }
+#ctx { position: fixed; z-index: 10; background: #14171b; border: 1px solid #343a43; border-radius: 8px; padding: 4px;
+  display: flex; flex-direction: column; gap: 2px; box-shadow: 0 8px 28px rgba(0, 0, 0, .55); max-width: 420px; }
+#ctx button { text-align: left; border-color: transparent; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#ctx button:hover { background: #232830; }
+#progress { position: fixed; right: 10px; bottom: 10px; z-index: 4; width: max-content; min-width: 300px; max-width: calc(100vw - 20px); background: rgba(20, 23, 27, .95);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+#progress .top { display: flex; align-items: baseline; gap: 6px; color: var(--dim); white-space: nowrap; }
+#progress #p-pct { color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; }
+#progress #p-detail { flex: 1; font-size: 11px; }
+#progress button { padding: 0 7px; font-size: 11px; }
+#progress .bar { margin-top: 6px; height: 5px; border-radius: 3px; background: #262b32; overflow: hidden; }
+#progress .bar i { display: block; height: 100%; width: 0; background: #e6edf3; transition: width .2s; }
+#summary .done { opacity: .32; }
+#detail { bottom: 70px; }
 #help { position: fixed; z-index: 9; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #14171b;
   border: 1px solid #343a43; border-radius: 10px; padding: 14px 18px; width: min(520px, 90vw); box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
 #help h3 { margin: 0 0 8px; }

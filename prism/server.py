@@ -187,7 +187,8 @@ class App:
             "api": f"/api/view/{repo.name}",  # the page keeps its saved view here, not in the browser
             **meta,
         }
-        page = render.html(render.payload(built["files"], built["edges"], meta, built["unit_fanin"], built["authors"])).encode()
+        data = render.payload(built["files"], built["edges"], meta, built["unit_fanin"], built["authors"], built["new_dirs"])
+        page = render.html(data).encode()
         cached.parent.mkdir(parents=True, exist_ok=True)
         cached.write_bytes(page)
         return page

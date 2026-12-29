@@ -176,6 +176,10 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(level(writer, "plain"), 0)  # same file, no model anywhere near
         self.assertEqual(self.files["pkg/store/disk.py"].ai, 0)
 
+    def test_a_folder_the_change_created_is_named_once_at_its_top(self):
+        self.assertEqual(self.built["new_dirs"], [{"p": "pkg/render", "files": 5, "lines": self.built["new_dirs"][0]["lines"]}])
+        self.assertEqual(self.files["pkg/core/twin.py"].status, "A")  # a new file in a folder that was already there
+
     def test_a_removed_block_keeps_its_place_in_the_layout(self):
         gone = self.files["pkg/render.py"]
         self.assertEqual(gone.status, "D")

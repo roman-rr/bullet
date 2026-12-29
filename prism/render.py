@@ -68,12 +68,20 @@ def _file(rec: FileRec, people: dict[str, int]) -> dict:
         out["x"] = 1
     if rec.touched:
         out["h"] = hashlib.sha256(rec.path.encode()).hexdigest()
+        out["v"] = rec.version
     if rec.row_status:
         out["R"] = {"s": rec.row_status, "i": rec.indents, "l": rec.lengths, "t": rec.text}
     return out
 
 
-def payload(files: list[FileRec], edges: list[dict], meta: dict, unit_fanin: dict[str, int] | None = None, authors: list[dict] | None = None) -> dict:
+def payload(
+    files: list[FileRec],
+    edges: list[dict],
+    meta: dict,
+    unit_fanin: dict[str, int] | None = None,
+    authors: list[dict] | None = None,
+    new_dirs: list[dict] | None = None,
+) -> dict:
     touched = [f for f in files if f.touched]
     have = {f.unit for f in touched}
     stubs = sorted(
@@ -93,6 +101,7 @@ def payload(files: list[FileRec], edges: list[dict], meta: dict, unit_fanin: dic
         "const": layout.CONSTANTS,
         "files": [_file(f, {a["name"]: i for i, a in enumerate(authors or [])}) for f in files],
         "authors": authors or [],
+        "new_dirs": new_dirs or [],
         "edges": edges,
         "layouts": layouts,
     }

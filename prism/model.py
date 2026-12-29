@@ -69,6 +69,7 @@ class FileRec:
     ai: int = 0
     ai_tags: list[str] = field(default_factory=list)
     ai_changed: list[str] = field(default_factory=list)  # signs on lines this change wrote
+    version: str = ""  # of a changed file: its content at head (at base when deleted)
     head_row: list[int] = field(default_factory=list, repr=False)
     parse: str = "na"
     bulk: bool = False
@@ -206,7 +207,34 @@ class Builder:
                 block.index = j
         edges = self._imports()
         self._ai()
-        return {"files": self.files, "edges": edges, "unit_fanin": self.unit_fanin, "authors": self._authors(cache)}
+        return {
+            "files": self.files,
+            "edges": edges,
+            "unit_fanin": self.unit_fanin,
+            "authors": self._authors(cache),
+            "new_dirs": self._new_dirs(),
+        }
+
+    def _new_dirs(self) -> list[dict]:
+        """Folders this change created: the highest folder on a new file's path that held nothing before."""
+        before: set[str] = set()
+        for path in self.base_tree:
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                before.add("/".join(parts[:i]))
+        found: dict[str, list[int]] = {}
+        for rec in self.files:
+            if rec.status not in ("A", "R"):
+                continue
+            parts = rec.path.split("/")
+            for i in range(1, len(parts)):
+                folder = "/".join(parts[:i])
+                if folder not in before:
+                    entry = found.setdefault(folder, [0, 0])
+                    entry[0] += 1
+                    entry[1] += rec.lines
+                    break
+        return [{"p": folder, "files": n, "lines": lines} for folder, (n, lines) in sorted(found.items())]
 
     def _ai(self) -> None:
         """Mark the files and blocks that call a model, carry what a model reads, or stand one import away."""
@@ -356,6 +384,7 @@ class Builder:
         rec = self._new_file(path, old, status)
         base_sha = self.base_tree.get(old) if old else None
         head_sha = self.head_tree.get(new) if new else None
+        rec.version = (head_sha or base_sha or "")[:12]
         base_text = self.text(base_sha) if base_sha else ""
         head_text = self.text(head_sha) if head_sha else ""
         if path in binary or base_text is None or head_text is None:

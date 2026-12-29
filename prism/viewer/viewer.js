@@ -49,6 +49,89 @@
   const colY = (a, c) => a.y + K.AREA_HDR + Math.floor(c / a.cpr) * LINE;
   const sameRow = (a, c, d) => Math.floor(c / a.cpr) === Math.floor(d / a.cpr);
 
+  // ---------------------------------------------------------------- review
+
+  // What the reader marked as reviewed: path -> the file's content name at that time. A file that changes
+  // again after it was marked is unmarked by that alone. Kept in this browser, one record per pull request.
+  const REVIEW = `prism:review:${M.repo}:${M.pr ? '#' + M.pr.number : M.base.slice(0, 12) + '..' + M.head.slice(0, 12)}`;
+  let review = {};
+  try {
+    review = JSON.parse(localStorage.getItem(REVIEW) || '{}') || {};
+  } catch (e) {
+    review = {};
+  }
+  const seen = (f) => f.st !== '=' && review[f.p] === f.v;
+  const weight = (f) => f.a + f.d || 1;
+
+  function settle() {
+    // an area is reviewed when every changed file in it is
+    for (const Lx of Object.values(D.layouts)) {
+      for (const a of Lx.areas) {
+        const mine = a.files.map((i) => F[i]).filter((f) => f.st !== '=');
+        a.done = mine.length > 0 && mine.every(seen);
+        a.part = mine.filter(seen).length;
+      }
+    }
+  }
+
+  function mark(files, on) {
+    for (const f of files) {
+      if (f.st === '=') continue;
+      if (on) review[f.p] = f.v;
+      else delete review[f.p];
+    }
+    try {
+      localStorage.setItem(REVIEW, JSON.stringify(review));
+    } catch (e) {
+      /* marks still hold until the page is closed */
+    }
+    settle();
+    sync();
+  }
+
+  // how faint a reviewed thing is drawn: [file, package, package as one block, name]
+  const faint = () => (S.view === 'repo' ? [0.15, 0.4, 0.2, 0.45] : [0.07, 0.2, 0.1, 0.3]);
+  const filesOf = (a) => a.files.map((i) => F[i]).filter((f) => f.st !== '=');
+
+  function progress() {
+    const box = $('progress'), changed = F.filter((f) => f.st !== '=');
+    box.hidden = !changed.length;
+    if (!changed.length) return;
+    const all = changed.reduce((n, f) => n + weight(f), 0), did = changed.filter(seen);
+    const share = Math.round((100 * did.reduce((n, f) => n + weight(f), 0)) / all);
+    const packs = D.layouts.pr.areas.filter((a) => a.lit);
+    $('p-pct').textContent = `${share}%`;
+    $('p-fill').style.width = `${share}%`;
+    $('p-detail').textContent = `${packs.filter((a) => a.done).length} of ${packs.length} packages · ${did.length} of ${changed.length} files`;
+    $('p-reset').hidden = !did.length;
+    $('p-reset').textContent = 'Reset';
+  }
+
+  function menu(e, what) {
+    // right click: mark a file or a package as reviewed, or take the mark back
+    e.preventDefault();
+    const box = $('ctx');
+    box.replaceChildren();
+    if (!what) return (box.hidden = true);
+    const item = (text, run) => {
+      const b = el('button', '', text);
+      b.onclick = () => ((box.hidden = true), run());
+      box.append(b);
+    };
+    if (what.f && what.f.st !== '=') {
+      const name = what.f.p.slice(what.f.p.lastIndexOf('/') + 1);
+      item(seen(what.f) ? `Not reviewed: ${name}` : `Reviewed: ${name}`, () => mark([what.f], !seen(what.f)));
+    }
+    if (what.a && what.a.lit) {
+      const n = filesOf(what.a).length, label = `${what.a.unit} (${n} file${n === 1 ? '' : 's'})`;
+      item(what.a.done ? `Not reviewed: ${label}` : `Reviewed: ${label}`, () => mark(filesOf(what.a), !what.a.done));
+    }
+    if (!box.children.length) return (box.hidden = true);
+    box.hidden = false;
+    box.style.left = Math.min(W - box.offsetWidth - 8, e.clientX) + 'px';
+    box.style.top = Math.min(Hh - box.offsetHeight - 8, e.clientY) + 'px';
+  }
+
   // ---------------------------------------------------------------- arrangement
 
   const STORE = 'prism:view:' + M.repo; // the one saved view of the whole repo: where each package stands, and its notes
@@ -91,7 +174,8 @@
     for (const a of Lx.areas) {
       x0 = Math.min(x0, a.x);
       y0 = Math.min(y0, a.y - K.TITLE);
-      x1 = Math.max(x1, a.x + a.w);
+      const letters = a.name.length + (a.unit.startsWith(a.band + '/') ? a.band.length + 1 : 0);
+      x1 = Math.max(x1, a.x + Math.max(a.w, letters * K.TITLE * 0.26)); // a narrow block's name runs past it
       y1 = Math.max(y1, a.y + a.h);
     }
     for (const note of Lx.labels || []) (x0 = Math.min(x0, note.x)), (y0 = Math.min(y0, note.y - OWNER_ROOM * 0.5));
@@ -357,7 +441,7 @@
 
   function drawArea(a) {
     const s = cam.s, x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s, block = S.depth === 1 && !a.stub, held = move && move.a === a;
-    let fill = C.area, alpha = a.lit ? 1 : (a.stub ? 0.3 : 0.07) + (a.stub ? 0.7 : 0.93) * S.context;
+    let fill = C.area, alpha = a.lit ? (a.done ? faint()[block ? 2 : 1] : 1) : (a.stub ? 0.3 : 0.07) + (a.stub ? 0.7 : 0.93) * S.context;
     if (block) {
       // depth "packages": one block per package, as large as its code
       fill = a.lit ? '#3d444e' : '#1c2025';
@@ -430,41 +514,94 @@
   }
 
   function drawLabels(seen) {
-    // a package's name stands above its block, in room kept for it; from very far it is laid over the block, like a map
-    const s = cam.s, strip = K.TITLE * s;
+    // a package's name stands above its block; one too long for a narrow block runs on over free room, or rises on a pole above its neighbours' names
+    const s = cam.s, strip = K.TITLE * s, gap = K.AREA_GAP * s, far = strip * 0.42 < 8.5, late = [], wider = [], put = [];
+    const boxes = seen.map((a) => [X(a.x), Y(a.y), X(a.x) + a.w * s, Y(a.y) + a.h * s, a]);
+    const hit = (r, t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1];
+    const free = (r, own, but) => !put.some((p) => p !== but && (hit(r, p.r) || (p.pole && hit(r, p.pole)))) && !(own && boxes.some((t) => t[4] !== own && hit(r, t)));
+    // a name claims its letters and most of one more, so two names never read as one
+    const rect = (x, base, n, size) => [x - 2, base - size * 0.74, x + (n + 0.75) * size * 0.61, base + size * 0.22];
+    const alphaOf = (a) => (a.lit ? (a.done ? faint()[3] : 1) : (a.stub ? 0.4 : 0.12) + (a.stub ? 0.6 : 0.88) * S.context);
+    const fs = far ? 10 : Math.min(20, strip * 0.42), ch = fs * 0.61, drop = Math.max(4, Math.min(12, strip * 0.2));
+    const up = Math.min(fs, Math.max(9.5, strip * 0.36)); // the size of a raised name
+    const tickOf = (a) => (a.done ? '✓ ' : '');
+    const place = (a, x, base, size, prefix, label, pole) => {
+      const tick = tickOf(a), p = { a, x, base, size, tick, prefix, label, pole, r: rect(x, base, tick.length + prefix.length + label.length, size) };
+      put.push(p);
+      return p;
+    };
+    for (const a of seen) {
+      const x = X(a.x), y = Y(a.y), w = a.w * s, n = tickOf(a).length + a.name.length;
+      if (far) {
+        // from very far the name is laid over the block, like a map
+        if (a.h * s < 13) continue;
+        if (n <= Math.floor((w - 4) / ch)) place(a, x + 3, y + fs + 1, fs, '', a.name);
+        else late.push(a);
+        continue;
+      }
+      const room = (w + gap - 2) / ch - 0.75, prefix = a.unit.startsWith(a.band + '/') ? a.band + '/' : '';
+      if (prefix.length + n <= room) place(a, x, y - drop, fs, prefix, a.name);
+      else if (n > room) late.push(a);
+      else if (prefix) wider.push(place(a, x, y - drop, fs, '', a.name));
+      else place(a, x, y - drop, fs, '', a.name);
+    }
+    // right to left, so a run of narrow blocks steps up towards the left and no pole crosses a name
+    for (const a of late.sort((p, q) => q.x - p.x || p.y - q.y)) {
+      const x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s, n = tickOf(a).length + a.name.length;
+      let done = false;
+      if (far) {
+        const lines = Math.min(6, Math.floor((h - 2) / (fs + 2))), room = Math.floor((w - 4) / ch) - tickOf(a).length;
+        for (let k = 0; k < lines && !done; k++) {
+          const base = y + fs + 1 + k * (fs + 2);
+          if (free(rect(x + 3, base, n, fs), a)) place(a, x + 3, base, fs, '', a.name), (done = true); // only over empty ground
+        }
+        if (!done && room >= 3) place(a, x + 3, y + fs + 1, fs, '', a.name.slice(0, room - 1) + '…');
+        continue;
+      }
+      const base = y - drop;
+      if (free(rect(x, base, n, fs), a)) place(a, x, base, fs, '', a.name), (done = true);
+      for (let k = 1; k <= 4 && !done; k++) {
+        const b = base - fs * 1.05 - 1 - (k - 1) * up * 1.22, pole = [x - 1, b, x + 2, y];
+        if (free(rect(x, b, n, up), a) && free(pole)) place(a, x, b, up, '', a.name, pole), (done = true);
+      }
+      const room = Math.floor((w + gap * 0.5) / ch) - tickOf(a).length;
+      if (!done && room >= 2) place(a, x, base, fs, '', a.name.slice(0, room - 1) + '…');
+    }
+    // a name that stands without its folder gets it back where the room beside it stayed free
+    for (const p of wider.sort((p, q) => p.a.x - q.a.x || p.a.y - q.a.y)) {
+      const prefix = p.a.band + '/', r = rect(p.x, p.base, p.tick.length + prefix.length + p.label.length, fs);
+      if (free(r, p.a, p)) (p.prefix = prefix), (p.r = r);
+    }
+    for (const p of put) {
+      const a = p.a, bright = a.lit || a.stub ? '#e6edf3' : '#aab3be', cw = p.size * 0.61;
+      ctx.globalAlpha = alphaOf(a);
+      if (far) {
+        ctx.font = `600 ${fs}px ${MONO}`;
+        halo(p.tick + p.label, p.x, p.base, '#c3ccd6');
+        continue;
+      }
+      ctx.font = `700 ${p.size}px ${MONO}`;
+      ctx.fillStyle = bright;
+      if (p.tick) ctx.fillText(p.tick, p.x, p.base);
+      if (p.prefix) {
+        ctx.fillStyle = S.folders ? folderColour(a.band) : C.band;
+        ctx.fillText(p.prefix, p.x + p.tick.length * cw, p.base);
+        ctx.fillStyle = bright;
+      }
+      ctx.fillText(p.label, p.x + (p.tick.length + p.prefix.length) * cw, p.base);
+      if (p.pole) (ctx.globalAlpha *= 0.55), ctx.fillRect(p.x, p.base + 3, 1, p.pole[3] - p.base - 3);
+    }
     for (const a of seen) {
       const x = X(a.x), y = Y(a.y), w = a.w * s, h = a.h * s;
-      ctx.globalAlpha = a.lit ? 1 : (a.stub ? 0.4 : 0.12) + (a.stub ? 0.6 : 0.88) * S.context;
-      const bright = a.lit || a.stub ? '#e6edf3' : '#aab3be';
-      if (strip * 0.42 >= 8.5) {
-        const fs = Math.min(20, strip * 0.42), base = y - Math.max(4, Math.min(12, strip * 0.2)), ch = fs * 0.61;
-        const room = Math.floor((w + K.AREA_GAP * s * 0.5) / ch);
-        const prefix = a.unit.startsWith(a.band + '/') ? a.band + '/' : '';
-        ctx.font = `700 ${fs}px ${MONO}`;
-        if (prefix && prefix.length + a.name.length <= room) {
-          ctx.fillStyle = S.folders ? folderColour(a.band) : C.band;
-          ctx.fillText(prefix, x, base);
-          ctx.fillStyle = bright;
-          ctx.fillText(a.name, x + prefix.length * ch, base);
-        } else if (room >= 2) {
-          ctx.fillStyle = bright;
-          ctx.fillText(a.name.length > room ? a.name.slice(0, room - 1) + '…' : a.name, x, base);
-        }
-      } else if (h >= 13) {
-        const fs = 10, room = Math.floor((w - 4) / (fs * 0.61));
-        if (room >= 3) {
-          ctx.font = `600 ${fs}px ${MONO}`;
-          halo(a.name.length > room ? a.name.slice(0, room - 1) + '…' : a.name, x + 3, y + fs + 1, '#c3ccd6');
-        }
-      }
       if (S.depth === 1 && a.lit && !S.authors && w >= 110 && h >= 52) {
+        ctx.globalAlpha = alphaOf(a);
         ctx.font = `12px ${MONO}`;
         ctx.fillStyle = S.folders || (S.colours && (a.fresh || (a.plus + a.minus) / Math.max(1, a.rows) > 0.3)) ? 'rgba(0,0,0,.82)' : '#c9d1d9';
         ctx.fillText(`${a.lit} of ${a.files.length} files`, x + 10, y + 24);
         ctx.fillText(`+${a.plus} −${a.minus}`, x + 10, y + 41);
       }
-      ctx.globalAlpha = 1;
     }
+    ctx.globalAlpha = 1;
   }
 
   function drawOwners() {
@@ -520,7 +657,7 @@
     const s = cam.s, cw = K.CW * s, lit = f.st !== '=';
     const qEnd = q0 + K.HDR + f.n;
     if (!lit && S.context < 0.03) return;
-    alpha0 = ctx.globalAlpha = lit ? 1 : S.context;
+    alpha0 = ctx.globalAlpha = lit ? (seen(f) ? faint()[0] : 1) : S.context;
     if (S.depth === 2 && cw >= 6) {
       drawFileBlock(a, f, q0, qEnd, cw, lit);
       alpha0 = ctx.globalAlpha = 1;
@@ -605,7 +742,8 @@
   }
 
   function drawHeader(a, f, q0, cw, lit) {
-    const hh = K.HDR * K.RH * cam.s;
+    const hh = K.HDR * K.RH * cam.s, done = lit && seen(f);
+    if (done) ctx.globalAlpha = 0.6;
     flow(a, q0, q0 + K.HDR, (x, y, w) => {
       if (S.marks && f.r) {
         ctx.fillStyle = f.r === 1 ? C.risk : C.ghost;
@@ -615,7 +753,7 @@
       const fs = Math.min(12, hh * 0.72);
       ctx.font = `${lit ? 600 : 400} ${fs}px ${MONO}`;
       ctx.fillStyle = lit ? C.text : C.textDim;
-      const sign = f.st === 'A' ? '+ ' : f.st === 'D' ? '− ' : f.st === 'R' ? '→ ' : '';
+      const sign = (done ? '✓ ' : '') + (f.st === 'A' ? '+ ' : f.st === 'D' ? '− ' : f.st === 'R' ? '→ ' : '');
       let tail = '';
       if (S.marks && f.t >= 0) tail = f.t ? ' ✓' : ' ○';
       const room = Math.max(3, Math.floor(w / (fs * 0.61)) - sign.length - tail.length);
@@ -629,6 +767,7 @@
         ctx.fillText(delta, x + w - delta.length * fs * 0.55, y + hh * 0.5 + fs * 0.36);
       }
     });
+    ctx.globalAlpha = alpha0;
   }
 
   function drawBlocks(a, f, q0, cw) {
@@ -775,7 +914,7 @@
       ctx.moveTo(x0, y0);
       ctx.bezierCurveTo(x0, y0 - lift, x1, y1 - lift, x1, y1);
       ctx.strokeStyle = !S.colours ? '#aab3be' : plus >= minus ? C.added : C.removed;
-      ctx.globalAlpha = 0.6 * strength;
+      ctx.globalAlpha = 0.6 * strength * (A.done ? 0.2 : 1);
       ctx.lineWidth = Math.min(3.5, 0.8 + e.mods.length * 0.45) + (e.before === 0 ? 1.5 : 0);
       ctx.stroke();
       ctx.fillStyle = ctx.strokeStyle;
@@ -1039,6 +1178,7 @@
     if (!p.b) {
       const what = { A: 'new file', D: 'deleted file', R: `renamed from ${p.f.op}`, M: 'changed file', '=': 'not in this change' }[p.f.st];
       add('s', `${what} · ${p.f.ln} lines${p.f.a || p.f.d ? ` · +${p.f.a} −${p.f.d}` : ''}${p.f.fi ? ` · imported by ${p.f.fi} modules` : ''}`);
+      if (seen(p.f)) add('s', 'you marked this file reviewed');
       if (p.f.ait) add('s', `models and agents: ${p.f.ait.join(', ')}`);
       if (S.marks && p.f.r) add('s', `sensitive path: ${p.f.rn}`);
       if (S.marks && p.f.t >= 0) add('s', p.f.t ? 'a changed test imports it' : 'no changed test imports it');
@@ -1094,6 +1234,12 @@
       link.rel = 'noopener';
       facts.append(link);
     }
+    if (f.st !== '=') {
+      const done = el('button', '', seen(f) ? '✓ Reviewed' : 'Mark file reviewed');
+      done.title = 'V does the same for what is under the pointer';
+      done.onclick = () => (mark([f], !seen(f)), showDetail(sel));
+      facts.append(done);
+    }
     head.append(facts);
     box.append(head);
     if (!f.R) {
@@ -1131,6 +1277,43 @@
   }
 
   // ---------------------------------------------------------------- panels
+
+  const PANEL = 'prism:panel';
+  function folds() {
+    try {
+      return JSON.parse(localStorage.getItem(PANEL) || '{}') || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function foldable(box) {
+    // every block of the panel folds by its title; which ones are shut is remembered by this browser
+    const shut = folds();
+    let body = null;
+    for (const node of [...box.children]) {
+      if (node.tagName === 'H4') {
+        const key = node.textContent.replace(/:.*$/, ''), mine = el('div', 'body');
+        node.after(mine);
+        node.classList.toggle('shut', Boolean(shut[key]));
+        node.title = 'Click to fold or unfold';
+        mine.hidden = Boolean(shut[key]);
+        node.onclick = () => {
+          const now = folds();
+          mine.hidden = !mine.hidden;
+          node.classList.toggle('shut', mine.hidden);
+          if (mine.hidden) now[key] = 1;
+          else delete now[key];
+          try {
+            localStorage.setItem(PANEL, JSON.stringify(now));
+          } catch (e) {
+            /* folding still works without storage */
+          }
+        };
+        body = mine;
+      } else if (body && !node.classList.contains('fold')) body.append(node);
+    }
+  }
 
   function showSummary(shown) {
     $('summary').hidden = !shown;
@@ -1202,21 +1385,69 @@
       box.append(el('div', 'sub', Object.entries(kinds).map(([k, n]) => `${n} ${k}`).join(', ')));
       row('lines', `+${plus} −${minus}`);
     }
-    // the packages the change touched, the most changed first; a click goes there
+    if (D.new_dirs.length) {
+      // first, because it is the rarer and the bigger decision; listed like the changed packages under it
+      box.append(el('h4', '', `Packages created: ${D.new_dirs.length}`));
+      for (const dir of D.new_dirs) {
+        const r = el('div', 'row pick'), name = el('span', 'name'), sw = el('i', 'sw');
+        sw.style.background = folderColour(dir.p.split('/')[0]);
+        name.append(sw, dir.p);
+        r.append(name, el('b', '', `${dir.files} · +${dir.lines}`));
+        r.title = `${dir.p}/ did not exist before: ${dir.files} file${dir.files === 1 ? '' : 's'}, ${dir.lines} lines`;
+        r.onclick = () => {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          F.forEach((f, i) => {
+            const at = L.place[i];
+            if (!at || !f.p.startsWith(dir.p + '/')) return;
+            const b = fileBox(L.areas[at[0]], f, at[1]);
+            (x0 = Math.min(x0, b[0])), (y0 = Math.min(y0, b[1])), (x1 = Math.max(x1, b[2])), (y1 = Math.max(y1, b[3]));
+          });
+          if (x0 < Infinity) fly(target(x0, y0, x1, y1, 80));
+        };
+        box.append(r);
+      }
+    }
+    // the packages the change touched, by name so one folder's packages stand together; a click goes there
     if (touched.length) box.append(el('h4', '', `Packages changed: ${units.size}`));
-    const packs = D.layouts.pr.areas.filter((a) => a.lit).sort((p, q) => q.plus + q.minus - (p.plus + p.minus) || (p.unit < q.unit ? -1 : 1));
+    const top = (a) => (a.unit.startsWith('(') ? 1 : 0);
+    const packs = D.layouts.pr.areas.filter((a) => a.lit).sort((p, q) => top(p) - top(q) || (p.unit < q.unit ? -1 : 1));
     for (const a of packs) {
       const r = el('div', 'row pick');
       const name = el('span', 'name'), sw = el('i', 'sw');
       sw.style.background = folderColour(a.band);
       name.append(sw, a.unit);
       r.append(name, el('b', '', `${a.lit} · +${a.plus} −${a.minus}`));
-      r.title = `${a.unit}: ${a.lit} file${a.lit === 1 ? '' : 's'} changed, ${a.plus} lines added, ${a.minus} removed`;
+      r.title = `${a.unit}: ${a.lit} file${a.lit === 1 ? '' : 's'} changed, ${a.plus} lines added, ${a.minus} removed. Right click to mark it reviewed`;
+      if (a.done) r.classList.add('done'), name.prepend('✓ ');
+      else if (a.part) name.append(el('span', 'sub', ` ${a.part}/${a.lit}`));
+      r.oncontextmenu = (e) => menu(e, { a: L.byUnit.get(a.unit) || a });
       r.onclick = () => {
         const here = L.byUnit.get(a.unit);
         if (here) fly(target(here.x, here.y - K.TITLE, here.x + here.w, here.y + here.h, 80));
       };
       box.append(r);
+    }
+    // what the change created: folders that did not exist, and files. A new folder is a question to ask:
+    // could this have lived in a package that is already there?
+    const split = (path) => {
+      const cut = path.lastIndexOf('/') + 1, name = el('span', 'name');
+      name.append(el('span', 'sub', path.slice(0, cut)), path.slice(cut));
+      return name;
+    };
+    const created = touched.filter((i) => F[i].st === 'A').sort((a, b) => (F[a].p < F[b].p ? -1 : 1));
+    if (created.length) {
+      box.append(el('h4', '', `New files: ${created.length}`));
+      const fresh = (path) => D.new_dirs.some((dir) => path.startsWith(dir.p + '/'));
+      for (const i of created.slice(0, 60)) {
+        const r = el('div', 'row pick');
+        r.append(split(F[i].p), el('b', '', `${F[i].ln}`));
+        r.title = `${F[i].p}: ${F[i].ln} lines, ${fresh(F[i].p) ? 'in a new folder' : 'in a folder that was already there'}. Right click to mark it reviewed`;
+        if (seen(F[i])) r.classList.add('done');
+        r.oncontextmenu = (e) => menu(e, { f: F[i] });
+        r.onclick = () => focus(i, -1);
+        box.append(r);
+      }
+      if (created.length > 60) box.append(el('div', 'sub', `and ${created.length - 60} more`));
     }
     if (touched.length) {
       box.append(el('h4', '', 'Functions and classes'));
@@ -1224,6 +1455,7 @@
       row('changed', sym[1], C.changed);
       row('moved', sym[4], C.moved);
       row('removed', sym[3], C.removed, true);
+      box.append(el('div', 'sub', 'A block is as tall as its lines. A dashed outline is not there in this view.'));
     }
     if (moves.size) {
       box.append(el('h4', '', 'Moved'));
@@ -1255,13 +1487,13 @@
       back.onclick = (e) => (e.preventDefault(), resetMap());
       hint.append(back);
     }
-    hint.style.marginTop = '10px';
     // what this change does to code that meets a model: shown whenever there is any
     const ai = [], near = [];
     for (const i of touched) F[i].B.forEach((b, bi) => b[BK] <= 2 && b[BS] !== 0 && b[BS] !== 7 && (b[AI] === 2 ? ai : b[AI] === 1 ? near : []).push([i, bi]));
     const told = touched.filter((i) => F[i].aic);
-    if (ai.length || near.length || told.length) {
+    if (ai.length || near.length || told.length || S.ai) {
       box.append(el('h4', '', 'Models and agents'));
+      if (S.ai) box.append(el('div', 'sub', '▨ hatched: calls a model, or carries a prompt, a model name or an agent tool'), el('div', 'sub', '┄ dotted edge: one import away from a model'));
       for (const i of told) {
         const r = el('div', 'pick');
         r.append(el('div', 'name', F[i].p), el('div', 'sub', 'changed here: ' + F[i].aic.join(', ')));
@@ -1316,6 +1548,7 @@
     }
     if (D.edges.length) {
       box.append(el('h4', '', 'Imports between packages'));
+      box.append(el('div', 'sub', 'The curved lines: blue for an import added, orange for one removed.'));
       for (const e of D.edges) {
         const plusN = e.mods.filter((m) => m[2] === '+').length, minusN = e.mods.length - plusN;
         const r = el('div', 'row pick');
@@ -1330,7 +1563,7 @@
         box.append(r);
       }
     }
-    box.append(hint);
+    box.append(el('h4', '', 'Arranging'), hint);
     box.append(el('h4', '', 'Keys'));
     const mac = /Mac|iPhone|iPad/.test(navigator.platform), mod = mac ? '⌘' : 'Ctrl ';
     for (const [keys, what] of [
@@ -1340,6 +1573,8 @@
       ['C', 'colours'],
       ['A', 'who wrote it'],
       ['G', 'models and agents'],
+      ['V', 'reviewed (under the pointer)'],
+      ['right click', 'reviewed: file or package'],
       ['D', 'folder colours'],
       ['1  2', 'change / repo'],
       ['N  P', 'next / previous file'],
@@ -1352,6 +1587,7 @@
       r.append(el('span', 'sub', what), el('b', 'key', keys));
       box.append(r);
     }
+    foldable(box);
   }
 
   // per person: how many functions, how long. Code only; tests are left out
@@ -1368,43 +1604,6 @@
     });
   });
 
-  function legend() {
-    const box = $('legend');
-    box.replaceChildren();
-    if (S.authors) {
-      PEOPLE.slice(0, PALETTE.length).forEach((p, i) => {
-        const tag = el('span'), sw = el('i', 'sw');
-        sw.style.background = authorColour(i);
-        tag.append(sw, p.name);
-        box.append(tag);
-      });
-      box.append(el('span', '', 'colour = who wrote most of the block; the stronger, the more of it'));
-      return;
-    }
-    const item = (colour, text, ghost) => {
-      const s = el('span'), sw = el('i', 'sw' + (ghost ? ' ghost' : ''));
-      sw.style.background = colour;
-      sw.style.borderColor = colour;
-      s.append(sw, text);
-      box.append(s);
-    };
-    item(C.brick[0], 'function or class');
-    item(C.brick[4], 'code between them');
-    if (S.colours) {
-      item(C.added, 'new');
-      item(C.changed, 'changed');
-      item(C.moved, 'moved');
-      item(S.mode === 'after' ? C.removed : C.added, S.mode === 'after' ? 'removed or moved away' : 'not written yet', true);
-      if (S.marks) item(C.copied, 'same code as an existing one');
-      if (S.marks) item(C.risk, 'sensitive path');
-    }
-    if (S.ai) {
-      box.append(el('span', '', '▨ hatched = calls a model, or carries a prompt, a model name or an agent tool'));
-      box.append(el('span', '', '┄ dotted edge = one import away from a model'));
-    }
-    box.append(el('span', '', 'height = lines of code'));
-    if (S.imports && D.edges.length) box.append(el('span', '', 'curved line = an import between two packages, added (blue) or removed (orange)'));
-  }
 
   function sync() {
     for (const b of $('seg-view').children) b.classList.toggle('on', b.dataset.view === S.view);
@@ -1421,8 +1620,8 @@
     $('r-depth').value = S.depth;
     $('depth-name').textContent = DEPTHS[S.depth - 1];
     $('r-context').value = Math.round(S.context * 100);
-    legend();
     summary();
+    progress();
     dirty = true;
   }
 
@@ -1467,6 +1666,8 @@
     }
   }, { passive: false });
   cv.addEventListener('pointerdown', (e) => {
+    $('ctx').hidden = true;
+    if (e.button !== 0 || e.ctrlKey) return; // a right click is for the menu
     const p = pick(e.clientX, e.clientY);
     if (!$('arrange-pop').hidden) arrangeMenu(false);
     const held = p && !p.f && p.head ? p.a : null;
@@ -1525,6 +1726,10 @@
     $('tip').hidden = true;
     dirty = true;
   });
+  cv.addEventListener('contextmenu', (e) => {
+    const p = pick(e.clientX, e.clientY);
+    menu(e, p && (p.f || p.a) ? { f: p.f, a: p.a } : null);
+  });
   cv.addEventListener('dblclick', (e) => {
     const p = pick(e.clientX, e.clientY);
     if (p && p.f) focus(p.fi, -1);
@@ -1547,7 +1752,9 @@
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === 'escape') ($('help').hidden = true), arrangeMenu(false), select(null);
+    if (k === 'escape') ($('help').hidden = true), ($('ctx').hidden = true), arrangeMenu(false), select(null);
+    else if (k === 'v' && hover && hover.f && hover.f.st !== '=') mark([hover.f], !seen(hover.f));
+    else if (k === 'v' && hover && hover.a && hover.a.lit) mark(filesOf(hover.a), !hover.a.done);
     else if (k === '1') setView('pr');
     else if (k === '2') setView('repo');
     else if (k === 'b') setMode(S.mode === 'after' ? 'before' : 'after');
@@ -1574,6 +1781,12 @@
   $('t-marks').onclick = () => ((S.marks = !S.marks), sync());
   $('b-fit').onclick = () => fit();
   $('summary-open').onclick = () => showSummary(true);
+  $('p-reset').onclick = () => {
+    // the first click asks, the second one does it
+    const b = $('p-reset');
+    if (b.textContent === 'Reset') return void (b.textContent = 'Forget all marks?');
+    mark(F.filter((f) => f.st !== '='), false);
+  };
   for (const id of ['r-depth', 'r-context']) $(id).addEventListener('change', (e) => e.target.blur());
   $('r-depth').oninput = (e) => ((S.depth = Number(e.target.value)), sync());
   $('r-context').oninput = (e) => ((S.context = CONTEXT[S.view] = Number(e.target.value) / 100), (dirty = true));
@@ -1658,6 +1871,7 @@
 
   if (!D.layouts.repo) $('seg-view').hidden = true;
   loadMap();
+  settle();
   resize();
   summary();
   fromAddress();
