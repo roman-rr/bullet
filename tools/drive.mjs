@@ -2,6 +2,8 @@
 // Opens the address in a private headless Chrome, runs each function in the page in turn (the page is
 // reloaded between them, so what a page remembers can be checked), and prints what each returns.
 // With SHOT=<file.png> it also saves a picture of the page at the end.
+// With FRAMES=<n> (and EVERY=<ms>, 300 if not given) it saves n pictures in a row, <file>-0.png onwards: motion, frame by frame.
+// DPR=2 opens the page as a high-density screen does; SIZE=1600,1000 sets the window.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +13,7 @@ const [address, ...files] = process.argv.slice(2);
 const profile = mkdtempSync(join(tmpdir(), 'prism-drive-'));
 const port = 9300 + Math.floor(Math.random() * 500);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
-  '--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--window-size=1600,1000', address,
+  '--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${process.env.SIZE || '1600,1000'}`, `--force-device-scale-factor=${process.env.DPR || 1}`, address,
 ], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
@@ -47,8 +49,12 @@ try {
   if (process.env.SHOT) {
     // SHOT=<file.png>: a picture of the page as the last function left it
     await sleep(300);
-    const shot = await send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(process.env.SHOT, Buffer.from(shot.result.data, 'base64'));
+    const frames = Number(process.env.FRAMES || 0);
+    for (let i = 0; i < Math.max(1, frames); i++) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(frames ? process.env.SHOT.replace(/\.png$/, `-${i}.png`) : process.env.SHOT, Buffer.from(shot.result.data, 'base64'));
+      if (frames) await sleep(Number(process.env.EVERY || 300));
+    }
   }
   ws.close();
 } finally {

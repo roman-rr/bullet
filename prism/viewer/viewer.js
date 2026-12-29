@@ -439,6 +439,298 @@
     return st === 3 || st === 5 ? statusColour(st) : base;
   }
 
+  // -- a demo scene, not in the list of keys: agents at work on the picture (Alt+Shift+A) -------------
+
+  const AGENTS = [['Atlas', '#9fe0c4'], ['Vega', '#86c8f2'], ['Orion', '#f6ad3c'], ['Juno', '#6d97f7'], ['Lyra', '#f3b3c5'], ['Rhea', '#b9a2f8'],
+    ['Kepler', '#c5e86c'], ['Iris', '#ff8f7a'], ['Sol', '#f7dc6f'], ['Mira', '#5fd6cf'], ['Ceres', '#e58ad6'], ['Pax', '#9db4d6']];
+  const VERBS = ['writing', 'writing', 'refactoring', 'fixing', 'testing', 'reading', 'reviewing'];
+  const FADE = 14000; // how long finished work stays on the picture
+  let swarm = null, swarming = false;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const pickBy = (items, weight) => {
+    let roll = Math.random() * items.reduce((n, it) => n + weight(it), 0);
+    for (const it of items) if ((roll -= weight(it)) <= 0) return it;
+    return items[items.length - 1];
+  };
+  // the part of some rows of a file that stands in their first column
+  const rowsBox = (a, qa, qb) => {
+    const c = Math.floor(qa / K.H), end = Math.min(qb, (c + 1) * K.H);
+    return [colX(a, c), colY(a, c) + (qa - c * K.H) * K.RH, colX(a, c) + K.CW, colY(a, c) + (end - c * K.H) * K.RH];
+  };
+
+  function swarmSet(n) {
+    if (!n) {
+      // they do not vanish: each drops its work and flies out over the nearest edge
+      if (!swarm || swarm.leaving) return;
+      swarm.leaving = performance.now();
+      for (const g of swarm.agents) {
+        if (g.patch && !g.patch.gone) g.patch.gone = swarm.leaving;
+        const px = X(g.sx === undefined ? g.x : g.sx), py = Y(g.sy === undefined ? g.y : g.sy), side = Math.min(px, W - px) < Math.min(py, Hh - py);
+        const ox = side ? (px < W / 2 ? -60 : W + 60) : px + rnd(-120, 120), oy = side ? py + rnd(-120, 120) : py < Hh / 2 ? -60 : Hh + 60;
+        g.x = px / cam.s + cam.x;
+        g.y = py / cam.s + cam.y;
+        g.from = [g.x, g.y];
+        g.to = [ox / cam.s + cam.x, oy / cam.s + cam.y];
+        g.ctrl = [(g.from[0] + g.to[0]) / 2, (g.from[1] + g.to[1]) / 2];
+        g.state = 'fly';
+        g.leaving = true;
+        g.t = 0;
+        g.dur = rnd(380, 640);
+        g.label = g.name;
+      }
+      return;
+    }
+    $('swarm').hidden = false;
+    swarm = { agents: [], patches: swarm ? swarm.patches : [], last: performance.now() };
+    for (let i = 0; i < n; i++) {
+      // each comes in from outside the window, one after another
+      const [name, colour] = AGENTS[i % AGENTS.length], edge = i % 4;
+      const px = edge === 0 ? -40 : edge === 2 ? W + 40 : rnd(0, W), py = edge === 1 ? -40 : edge === 3 ? Hh + 40 : rnd(0, Hh);
+      swarm.agents.push({ name, colour, x: px / cam.s + cam.x, y: py / cam.s + cam.y, state: 'idle', t: 0, dur: 150 + i * 230, trail: [], label: name, home: null, stay: 0, did: [] });
+    }
+    if (!swarming) (swarming = true), requestAnimationFrame(swarmFrame);
+  }
+
+  function swarmThing(g, again) {
+    // something real to work on: a function, else its file, else its package, whichever the picture shows large enough
+    const s = cam.s, left = $('summary').hidden ? 20 : 280, bottom = Hh - (growthOn() ? 190 : 20);
+    const seen = (r) => X(r[2]) > left + 8 && X(r[0]) < W - 28 && Y(r[3]) > 64 && Y(r[1]) < bottom - 8;
+    const large = (r) => (r[2] - r[0]) * s >= 12 && (r[3] - r[1]) * s >= 18;
+    const whole = (a) => [a.x, a.y, a.x + a.w, a.y + a.h];
+    const open = L.areas.filter((a) => !a.stub && a.files.length && seen(whole(a)));
+    if (!open.length) return null;
+    // a few things in one package, then on to another
+    if (!(g.stay > 0 && open.includes(g.home))) {
+      const taken = new Set(swarm.agents.map((o) => o.home)), free = open.filter((a) => !taken.has(a));
+      g.home = pickBy(free.length ? free : open, (a) => Math.sqrt(a.w * a.h));
+      g.stay = Math.round(rnd(2, 5));
+    }
+    g.stay--;
+    const a = g.home;
+    let best = { a, rect: whole(a), name: a.unit, kind: 'package', key: a.unit };
+    // one agent to a file, and to a package where packages are the work
+    const busy = new Set(swarm.patches.filter((p) => !p.gone).map((p) => p.key.split('::')[0]));
+    // a whole package is one piece of work: the next one is another package
+    if (S.depth === 1 || growthOn()) return (g.stay = 0), busy.has(a.unit) ? (again ? null : swarmThing(g, true)) : best;
+    let small = null, room = false;
+    for (let tries = 0; tries < 8; tries++) {
+      const fi = pickBy(a.files, (i) => Math.sqrt(F[i].n + 1)), f = F[fi], q0 = L.place[fi][1], qEnd = q0 + K.HDR + f.n;
+      // of a file that runs over several columns, one column: every frame is as wide as the code is drawn
+      const col = Math.floor(rnd(Math.floor(q0 / K.H), Math.floor((qEnd - 1) / K.H) + 1)), box = rowsBox(a, Math.max(q0, col * K.H), qEnd);
+      if (!seen(box)) continue;
+      const fits = (box[2] - box[0]) * s >= 8 && (box[3] - box[1]) * s >= 6;
+      room = room || fits;
+      if (busy.has(f.p) || g.did.includes(f.p)) continue;
+      if (!large(box)) {
+        // a short file still beats the whole package, while it can be seen at all
+        if (fits && (!small || box[3] - box[1] > small.rect[3] - small.rect[1])) small = { a, rect: box, name: f.p.split('/').pop(), kind: 'file', key: f.p };
+        continue;
+      }
+      best = { a, rect: box, name: f.p.split('/').pop(), kind: 'file', key: f.p };
+      const blocks = S.depth > 2 ? f.B.filter((b) => b[BK] <= 2 && spanOf(b)) : [];
+      for (let k = 0; k < 4 && blocks.length; k++) {
+        const b = blocks[Math.floor(Math.random() * blocks.length)], span = spanOf(b), part = rowsBox(a, q0 + K.HDR + span[0], q0 + K.HDR + span[1]);
+        if (!large(part) || !seen(part) || g.did.includes(`${f.p}::${b[BN]}`)) continue;
+        const short = b[BN].split('.').pop();
+        return { a, rect: part, name: short.includes(' ') ? `"${short}"` : b[BK] === 2 ? short : `${short}()`, kind: 'function', key: `${f.p}::${b[BN]}` };
+      }
+      return best;
+    }
+    if (small) return small;
+    // nothing new to do here: another package, once
+    if (!again) return (g.stay = 0), swarmThing(g, true);
+    // files can be seen but all are taken or just done: wait a moment. Files too small to see: the package is the work
+    if (room) return (g.did = []), null;
+    return busy.has(a.unit) ? null : best;
+  }
+
+  function swarmPick(g) {
+    const thing = swarmThing(g);
+    if (!thing) return false;
+    g.did.push(thing.key);
+    if (g.did.length > 10) g.did.shift();
+    const s = cam.s, [x0, y0, x1, y1] = thing.rect, inset = 1.5 / s, w = x1 - x0 - 2 * inset, h = y1 - y0 - 2 * inset;
+    // its lines, at the pitch of the code where that can be seen
+    const step = Math.max(h / 46, thing.kind === 'package' ? 5 / s : Math.max(K.RH, 3 / s)), count = Math.max(1, Math.floor(h / step)), rows = [];
+    for (let i = 0; i < count; i++) {
+      const indent = [0, 0, 1, 1, 2, 3][Math.floor(Math.random() * 6)] * w * 0.09, len = Math.random() < 0.12 ? 0 : (w - indent) * rnd(0.35, 1), segs = [];
+      for (let at = 0; at < len; ) {
+        const word = Math.min(len - at, w * rnd(0.12, 0.4));
+        segs.push([indent + at, indent + at + word]);
+        at += word + w * 0.05;
+      }
+      rows.push({ x0: indent, len, segs });
+    }
+    const verb = VERBS[Math.floor(Math.random() * VERBS.length)], read = verb === 'reading' || verb === 'reviewing';
+    const total = rows.reduce((n, r) => n + r.len, 0);
+    g.patch = { a: thing.a, key: thing.key, x: x0 + inset, y: y0 + inset, w, h, step, rows, typed: 0, total, read, colour: g.colour, gone: 0, drawn: 0, time: Math.max(900, Math.min(3200, 650 + count * 60)) * (read ? 0.6 : 1) };
+    swarm.patches.push(g.patch);
+    if (swarm.patches.length > 200) swarm.patches.shift();
+    const what = thing.name.length > 30 ? thing.name.slice(0, 29) + '…' : thing.name;
+    g.label = `${g.name} · ${verb} ${what}`;
+    g.what = what;
+    // the flight: a curve, longer for a longer way
+    const fromX = g.sx === undefined ? g.x : g.sx, fromY = g.sy === undefined ? g.y : g.sy;
+    const far = Math.hypot((x0 - fromX) * s, (y0 - fromY) * s), bend = rnd(0.1, 0.24) * (Math.random() < 0.5 ? -1 : 1);
+    if (g.sx !== undefined) (g.x = g.sx), (g.y = g.sy);
+    g.from = [g.x, g.y];
+    g.to = [x0, y0];
+    g.ctrl = [(g.x + x0) / 2 - (y0 - g.y) * bend, (g.y + y0) / 2 + (x0 - g.x) * bend];
+    g.state = 'fly';
+    g.t = 0;
+    g.dur = Math.max(320, Math.min(1100, 240 + far * 1.1));
+    return true;
+  }
+
+  function swarmStep(g, dt, now) {
+    g.t += dt;
+    const p = g.patch;
+    if (g.state === 'idle') {
+      if (g.t >= g.dur && !swarmPick(g)) g.t = 0;
+    } else if (g.state === 'fly') {
+      const u = Math.min(1, g.t / g.dur), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2, k = 1 - e;
+      g.x = k * k * g.from[0] + 2 * k * e * g.ctrl[0] + e * e * g.to[0];
+      g.y = k * k * g.from[1] + 2 * k * e * g.ctrl[1] + e * e * g.to[1];
+      if (u >= 1) (g.state = g.leaving ? 'out' : 'frame'), (g.t = 0), (g.dur = rnd(260, 420));
+    } else if (g.state === 'frame') {
+      // it drags a frame open around the thing, corner to corner, before it fills it
+      const u = Math.min(1, g.t / g.dur);
+      p.drawn = 1 - Math.pow(1 - u, 3);
+      g.x = p.x + p.w * p.drawn;
+      g.y = p.y + p.h * p.drawn;
+      if (u >= 1) (g.state = 'work'), (g.t = 0);
+    } else if (g.state === 'work') {
+      // the pointer runs along the line it is on
+      p.typed = p.total * Math.min(1, g.t / p.time);
+      let left = p.typed, row = 0;
+      while (row < p.rows.length - 1 && left >= p.rows[row].len) left -= p.rows[row++].len;
+      g.x = p.x + p.rows[row].x0 + Math.min(left, p.rows[row].len);
+      g.y = p.y + (row + 0.5) * p.step;
+      if (g.t >= p.time) {
+        p.gone = now;
+        // what it leaves behind, as a change is counted: lines added and removed
+        const added = p.rows.filter((r) => r.len).length;
+        g.label = `${g.name} · ✓ ${g.what}` + (p.read ? '' : `  +${added} −${Math.floor(added * rnd(0, 0.6))}`);
+        g.state = 'idle';
+        g.t = 0;
+        g.dur = rnd(220, 620);
+      }
+    }
+    // the pointer that is drawn glides after the working point, so a new line or a corner is not a jump
+    const pull = g.state === 'fly' || g.sx === undefined ? 1 : 1 - Math.exp(-dt / 85);
+    g.sx = (g.sx === undefined ? g.x : g.sx) + (g.x - (g.sx === undefined ? g.x : g.sx)) * pull;
+    g.sy = (g.sy === undefined ? g.y : g.sy) + (g.y - (g.sy === undefined ? g.y : g.sy)) * pull;
+    if (g.state === 'fly') g.trail.push([g.sx, g.sy, now]); // a tail only in flight
+    while (g.trail.length && now - g.trail[0][2] > 260) g.trail.shift();
+  }
+
+  function swarmFrame(now) {
+    if (swarm && swarm.leaving && swarm.agents.every((g) => g.state === 'out')) (swarm = null), ($('swarm').hidden = true);
+    if (!swarm) return (swarming = false);
+    const dt = Math.min(60, now - swarm.last);
+    swarm.last = now;
+    for (const g of swarm.agents) swarmStep(g, dt, now);
+    swarm.patches = swarm.patches.filter((p) => !p.gone || now - p.gone < (swarm.leaving ? 700 : FADE));
+    swarmDraw(now);
+    requestAnimationFrame(swarmFrame);
+  }
+
+  function swarmDraw(now) {
+    const sheet = $('swarm'), dpr = window.devicePixelRatio || 1, s = cam.s;
+    if (sheet.width !== Math.round(W * dpr) || sheet.height !== Math.round(Hh * dpr)) (sheet.width = Math.round(W * dpr)), (sheet.height = Math.round(Hh * dpr));
+    const c = sheet.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, Hh);
+    for (const p of swarm.patches) {
+      const x = X(p.x), y = Y(p.y), w = p.w * s, h = p.h * s, step = p.step * s;
+      if (x > W || y > Hh || x + w < 0 || y + h < 0) continue;
+      const life = p.gone ? Math.max(0, 1 - (now - p.gone) / (swarm.leaving ? 700 : FADE)) : 1, flash = p.gone ? Math.max(0, 1 - (now - p.gone) / 320) : 0;
+      c.fillStyle = c.strokeStyle = p.colour;
+      c.globalAlpha = 0.1 * life + 0.3 * flash;
+      c.fillRect(x - 2, y - 2, (w + 4) * p.drawn, (h + 4) * p.drawn);
+      if (!p.gone || flash) {
+        // what is being worked on: a dashed frame, as one drawn in a design tool; and its package, faintly
+        c.globalAlpha = p.gone ? flash : 0.95;
+        c.lineWidth = 1.2;
+        if (!p.gone) c.setLineDash([5, 4]);
+        c.strokeRect(x - 3.5, y - 3.5, (w + 7) * p.drawn, (h + 7) * p.drawn);
+        c.setLineDash([]);
+        c.globalAlpha = p.gone ? flash * 0.4 : 0.3;
+        c.strokeRect(X(p.a.x) - 1.5, Y(p.a.y) - 1.5, p.a.w * s + 3, p.a.h * s + 3);
+      }
+      c.globalAlpha = (p.read ? 0.4 : 0.92) * (p.gone ? life * 0.85 : 1);
+      const thick = Math.max(1.2, Math.min(3, step * 0.5));
+      let left = p.typed;
+      p.rows.forEach((row, i) => {
+        const upTo = row.x0 + Math.max(0, Math.min(left, row.len));
+        left -= row.len;
+        for (const [a, b] of row.segs) if (a < upTo) c.fillRect(x + a * s, y + i * step + (step - thick) / 2, (Math.min(b, upTo) - a) * s, thick);
+      });
+    }
+    c.textBaseline = 'middle';
+    c.font = '500 13px -apple-system, system-ui, sans-serif';
+    for (const g of swarm.agents) {
+      if (g.state === 'out') continue;
+      const x = X(g.sx), y = Y(g.sy);
+      c.strokeStyle = g.colour;
+      c.lineCap = 'round';
+      for (let i = 1; i < g.trail.length; i++) {
+        // the way it came, fading behind it
+        c.globalAlpha = 0.5 * (1 - (now - g.trail[i][2]) / 260);
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(X(g.trail[i - 1][0]), Y(g.trail[i - 1][1]));
+        c.lineTo(X(g.trail[i][0]), Y(g.trail[i][1]));
+        c.stroke();
+      }
+      c.globalAlpha = 1;
+      c.save();
+      c.translate(x, y);
+      c.shadowColor = 'rgba(0,0,0,.55)';
+      c.shadowBlur = 6;
+      c.shadowOffsetY = 2;
+      c.beginPath();
+      for (const [i, [ax, ay]] of [[0, 0], [24, 8.5], [12, 12], [8.5, 24]].entries()) i ? c.lineTo(ax, ay) : c.moveTo(ax, ay);
+      c.closePath();
+      c.lineJoin = 'round';
+      c.fillStyle = g.colour;
+      c.fill();
+      c.shadowColor = 'transparent';
+      c.lineWidth = 1.6;
+      c.strokeStyle = '#ffffff';
+      c.stroke();
+      c.restore();
+    }
+    // name tags last, each where it covers no other tag and no other arrow; a tag keeps its side while that side is free
+    const tags = swarm.agents.map((g) => [X(g.sx) - 2, Y(g.sy) - 2, X(g.sx) + 26, Y(g.sy) + 26]);
+    for (const g of swarm.agents) {
+      if (g.state === 'out') continue;
+      const x = X(g.sx), y = Y(g.sy), wide = c.measureText(g.label).width + 16;
+      const sides = [[18, 23], [18, -28], [-wide - 4, 23], [-wide - 4, -28], [18, 49], [-wide - 4, 49], [18, -54]];
+      const fits = (k) => {
+        const r = [x + sides[k][0], y + sides[k][1], x + sides[k][0] + wide, y + sides[k][1] + 22];
+        if (r[0] < ($('summary').hidden ? 4 : 272) || r[2] > W - 4 || r[1] < 44 || r[3] > Hh - 4) return null;
+        return tags.some((t, i) => !(i < swarm.agents.length && swarm.agents[i] === g) && r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]) ? null : r;
+      };
+      let k = g.side || 0, r = fits(k);
+      for (let n = 0; !r && n < sides.length; n++) r = fits((k = n));
+      if (!r) (k = 0), (r = [x + 18, y + 23, x + 18 + wide, y + 45]);
+      g.side = k;
+      tags.push(r);
+      // the tag slides to a new side, it does not jump there
+      g.lx = g.lx === undefined ? r[0] - x : g.lx + (r[0] - x - g.lx) * 0.22;
+      g.ly = g.ly === undefined ? r[1] - y : g.ly + (r[1] - y - g.ly) * 0.22;
+      c.globalAlpha = 1;
+      c.fillStyle = g.colour;
+      c.beginPath();
+      c.roundRect(x + g.lx, y + g.ly, wide, 22, 3);
+      c.fill();
+      c.fillStyle = '#101216';
+      c.fillText(g.label, x + g.lx + 8, y + g.ly + 11.5);
+    }
+    c.globalAlpha = 1;
+  }
+
   // -- growth: every package after each step of the repo's main line, and who added its lines ---------
 
   let G = null;
@@ -1946,9 +2238,15 @@
       sync();
       return;
     }
+    if (e.altKey && e.shiftKey && e.code === 'KeyA') {
+      // the demo scene: five agents, then twelve, then none
+      e.preventDefault();
+      swarmSet(!swarm || swarm.leaving ? 5 : swarm.agents.length === 5 ? 12 : 0);
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === 'escape') ($('help').hidden = true), ($('ctx').hidden = true), arrangeMenu(false), select(null);
+    if (k === 'escape') ($('help').hidden = true), ($('ctx').hidden = true), arrangeMenu(false), select(null), swarmSet(0);
     else if (k === 'v' && hover && hover.f && hover.f.st !== '=') mark([hover.f], !seen(hover.f));
     else if (k === 'v' && hover && hover.a && hover.a.lit) mark(filesOf(hover.a), !hover.a.done);
     else if (k === '1') setView('pr');
@@ -2067,6 +2365,7 @@
         if (h.get('sel') === '1') select(p);
       }
     } else if (h.has('zoom')) zoomAt(W / 2, Hh / 2, Number(h.get('zoom')));
+    if (h.has('swarm')) swarmSet(Number(h.get('swarm')) || 5);
     if (h.get('growth') === '1' && M.api) toggleGrowth(true).then(() => h.has('step') && setStep(Number(h.get('step')) - 1));
     sync();
   }
@@ -2079,5 +2378,5 @@
   fromAddress();
   window.addEventListener('hashchange', fromAddress);
   requestAnimationFrame(frame);
-  window.prism = { state: S, cam, data: D, focus, setView, setMode, fit };
+  window.prism = { state: S, cam, data: D, focus, setView, setMode, fit, agents: () => (swarm ? swarm.agents.map((g) => g.label) : []) };
 })();
