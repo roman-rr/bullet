@@ -1,8 +1,8 @@
 # Bullet
 
-**Your pull request in one shot.**
+**The silver bullet for code reviews.**
 
-Reduce the code review bottleneck: see it, don't read it.
+It removes the pull request bottleneck with a visual layer: see the whole change before you read a line.
 
 Bullet turns a change into one picture. A column holds files in path order. A brick is a function,
 a class, or the code between them, and its height is its number of lines. Positions come from paths
