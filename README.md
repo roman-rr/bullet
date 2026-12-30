@@ -5,7 +5,7 @@
 ![Silver bullets launch, become trains, and arrive in Bullet: a pull request as one picture](assets/bullet.webp)
 
 <sub>The last part is the real tool on a real pull request, [Flask #5812](https://github.com/pallets/flask/pull/5812). The working agents are a demo scene: press Option+Shift+A (Alt+Shift+A) to see it.
-🔊 [Watch the film with sound](assets/bullet-film.mp4).</sub>
+🔊 [Watch the film with sound](https://cdn.jsdelivr.net/gh/roman-rr/bullet@main/assets/bullet-film.mp4).</sub>
 
 It removes the pull request bottleneck with a visual layer: see the whole change before you read a line.
 
