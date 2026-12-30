@@ -31,10 +31,26 @@ git clone https://github.com/roman-rr/bullet ~/.bullet/src    # later: git -C ~/
 docker build -t bullet ~/.bullet/src
 ```
 
-## 3. Start
+## 3. Choose the repos, and start
 
-Ask the user which repos to show, as `owner/name`. Then ask before the next command: it hands the user's GitHub
-token to the container, so that it can read their private repos. The token stays on this machine.
+Bullet reads **only the repos it is given**, never the whole computer and never the whole GitHub account. Show the
+user what they can choose from, newest first, and let them pick one or a few:
+
+```sh
+gh api 'user/repos?sort=pushed&per_page=30' --jq '.[].full_name'    # their own, and those of their teams
+```
+
+Any public repo works too, even one that is not theirs.
+
+Then ask how it may sign in, before running the next command:
+
+- **Their own `gh` sign-in** (`$(gh auth token)`): the quickest. Bullet only reads with it, but the token itself can
+  do whatever they can do on GitHub.
+- **A token for the chosen repos only**, safer for work repos: github.com/settings/personal-access-tokens, those
+  repos, with read access to Contents and Pull requests. They put it in the command themselves; never ask to see it.
+- **No token**: enough for public repos. Leave the `GITHUB_TOKEN` line out.
+
+The token stays on this machine.
 
 ```sh
 docker rm -f bullet 2>/dev/null
@@ -45,8 +61,18 @@ docker run -d --name bullet -p 127.0.0.1:8642:8642 \
 docker logs bullet | tail -1      # expect: Bullet on http://0.0.0.0:8642/ ... token: yes
 ```
 
-Faster first start for a large repo the user has cloned: add `-v <path to the clone>:/seed/<name>:ro`.
-The clone is only read.
+Then fetch each repo now, so that the user does not wait on an empty page later. The first download of a repo can
+take a minute or more; it happens once. Tell the user that this is what is running.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' --max-time 600 http://127.0.0.1:8642/<name>      # 200: ready
+```
+
+- **A large repo they have cloned:** add `-v <path to the clone>:/seed/<name>:ro` for a faster first start.
+- **A repo that is only on this computer:** add `-v <path>:/work/<name>:ro` and put `/work/<name>` in `BULLET_REPOS`.
+  It has no pull requests; open two branches with `/compare/`.
+
+A folder given this way is only read.
 
 ## 4. Open
 
@@ -59,6 +85,13 @@ The clone is only read.
 
 `<name>` is the repo's name without its owner. Open it with `open` on macOS, `xdg-open` on Linux, `start` on
 Windows. The first picture of a large repo takes some seconds; after that it is kept.
+
+**After an install, finish with links the user can click**, not with instructions: the whole repo, and its latest
+pull requests, each as `http://127.0.0.1:8642/<name>/pull/<number>` with its title. Open the first one for them.
+
+```sh
+gh pr list --repo <owner>/<name> --state all --limit 5 --json number,title --jq '.[] | "\(.number)  \(.title)"'
+```
 
 Worth telling the user once: `?` lists the keys, `E` opens the pull request's description, a right click marks
 a file or a package as reviewed, `T` shows how the repo grew.

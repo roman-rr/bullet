@@ -4,12 +4,23 @@
 
 It removes the pull request bottleneck with a visual layer: see the whole change before you read a line.
 
+⭐ **If Bullet saves you a review, please star it. It helps us grow.**
+
 Bullet turns a change into one picture. A column holds files in path order. A brick is a function,
 a class, or the code between them, and its height is its number of lines. Positions come from paths
 and source order only, so the same code always gives the same picture, and before and after can be
 flipped in place.
 
-## Run
+## Install with Claude Code
+
+```sh
+mkdir -p ~/.claude/skills/bullet
+curl -fsSL https://raw.githubusercontent.com/roman-rr/bullet/main/skill/SKILL.md -o ~/.claude/skills/bullet/SKILL.md
+```
+
+Then say "install Bullet". It asks which repos to show, sets everything up in Docker and gives you the links.
+
+## Run it yourself
 
 Python 3.12 or newer, git, and `gh` when you give a PR number. A Python repo needs nothing installed.
 
