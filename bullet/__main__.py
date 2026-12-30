@@ -1,4 +1,4 @@
-"""prism <repo> <PR number | base..head>: write one HTML picture of a change."""
+"""bullet <repo> <PR number | base..head>: write one HTML picture of a change."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def resolve(git: Git, repo: str, what: str) -> tuple[str, str, dict]:
 
 
 def serve(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="prism serve", description="Serve pictures at /<repo>/pull/<number> and /<repo>.")
+    parser = argparse.ArgumentParser(prog="bullet serve", description="Serve pictures at /<repo>/pull/<number> and /<repo>.")
     parser.add_argument("--repo", action="append", default=[], help="a clone on this machine, or owner/name on GitHub; repeatable")
     parser.add_argument("--data", help="where copies of repos, pictures and saved views are kept (default: local/serve)")
     parser.add_argument("--host", default="127.0.0.1")
@@ -46,10 +46,10 @@ def serve(argv: list[str]) -> int:
 
     from .server import serve as run
 
-    sources = args.repo or [s for s in os.environ.get("PRISM_REPOS", "").split(",") if s.strip()]
+    sources = args.repo or [s for s in os.environ.get("BULLET_REPOS", "").split(",") if s.strip()]
     if not sources:
-        parser.error("name at least one repo: --repo <path or owner/name>, or PRISM_REPOS")
-    data = Path(args.data or os.environ.get("PRISM_DATA") or Path(__file__).resolve().parent.parent / "local" / "serve")
+        parser.error("name at least one repo: --repo <path or owner/name>, or BULLET_REPOS")
+    data = Path(args.data or os.environ.get("BULLET_DATA") or Path(__file__).resolve().parent.parent / "local" / "serve")
     run([s.strip() for s in sources], data, args.host, args.port)
     return 0
 
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "serve":
         return serve(argv[1:])
-    parser = argparse.ArgumentParser(prog="prism", description=__doc__)
+    parser = argparse.ArgumentParser(prog="bullet", description=__doc__)
     parser.add_argument("repo", help="path to a git clone")
     parser.add_argument("change", help="a PR number, or base..head")
     parser.add_argument("--config", help="optional TOML with extra rules for this repo")
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open", action="store_true", help="open the page when done")
     args = parser.parse_args(argv)
     if sys.version_info < (3, 12):
-        parser.error("PRism needs Python 3.12 or newer to read current Python syntax")
+        parser.error("Bullet needs Python 3.12 or newer to read current Python syntax")
 
     repo = str(Path(args.repo).resolve())
     local = Path(__file__).resolve().parent.parent / "local"
@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         built = Builder(git, base, head, Config.load(config)).build(whole_repo=not args.pr_only, cache=cache)
         slug = git.slug()
     except GitError as exc:
-        print(f"prism: {exc}", file=sys.stderr)
+        print(f"bullet: {exc}", file=sys.stderr)
         return 2
     finally:
         git.close()

@@ -1,5 +1,5 @@
 """Build a small made-up project and nine changes to it, each with one planted structural fault
-(and one clean change as a control). Draw each with PRism. The reader looks at the pictures and
+(and one clean change as a control). Draw each with Bullet. The reader looks at the pictures and
 says what is wrong; the answers are written to a separate file.
 
     python3 tools/quiz.py            # writes local/quiz/case-A.html ... and local/quiz/answers.md
@@ -110,7 +110,7 @@ def baseline(m: Maker) -> dict[str, str]:
     files["infra/terraform/main.tf"] = "\n".join(f'resource "aws_thing" "r{i}" {{\n  name = "shop-{i}"\n  size = {i + 1}\n}}\n' for i in range(12))
     files[".github/workflows/deploy.yml"] = "name: deploy\non: [push]\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n" + "".join(f"      - run: make step{i}\n" for i in range(10))
     files["pyproject.toml"] = '[project]\nname = "shop"\nversion = "1.0"\ndependencies = ["fastapi", "sqlalchemy"]\n'
-    files["README.md"] = "# shop\n\nA made-up project for PRism's quiz.\n"
+    files["README.md"] = "# shop\n\nA made-up project for Bullet's quiz.\n"
     return files
 
 
@@ -205,28 +205,28 @@ def write(repo: Path, files: dict[str, str]) -> None:
 
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="prism-quiz-")) / "shop"
+    work = Path(tempfile.mkdtemp(prefix="bullet-quiz-")) / "shop"
     work.mkdir()
     git(work, "init", "-q", "-b", "main")
     git(work, "config", "user.email", "quiz@example.com")
     git(work, "config", "user.name", "quiz")
     base = baseline(Maker(7))
     write(work, base)
-    answers = ["# PRism quiz: what was planted", ""]
+    answers = ["# Bullet quiz: what was planted", ""]
     for letter, (planted, files) in sorted(cases(base).items()):
         git(work, "checkout", "-q", "-B", f"case-{letter}", "main")
         write(work, files)
         page = OUT / f"case-{letter}.html"
-        subprocess.run([sys.executable, "-m", "prism", str(work), f"main..case-{letter}", "--out", str(page)], check=True, cwd=ROOT, capture_output=True)
+        subprocess.run([sys.executable, "-m", "bullet", str(work), f"main..case-{letter}", "--out", str(page)], check=True, cwd=ROOT, capture_output=True)
         answers.append(f"- **{letter}**: {planted}")
         print(page)
     (OUT / "answers.md").write_text("\n".join(answers) + "\n")
     letters = sorted(cases(base))
     links = "".join(f'<li><a href="case-{x}.html">Case {x}</a></li>' for x in letters)
     (OUT / "index.html").write_text(
-        "<!doctype html><meta charset=utf-8><title>PRism quiz</title>"
+        "<!doctype html><meta charset=utf-8><title>Bullet quiz</title>"
         "<body style='font:15px/1.6 -apple-system,sans-serif;background:#0b0c0e;color:#c9d1d9;max-width:640px;margin:60px auto'>"
-        "<h2>PRism quiz</h2><p>Nine changes to the same small project. One is clean. Each of the others has one thing "
+        "<h2>Bullet quiz</h2><p>Nine changes to the same small project. One is clean. Each of the others has one thing "
         "wrong with its structure, or touches something that deserves care. Look at each picture and say what you would "
         "ask the author to change. Keys: B flips before and after, C turns colours off, M shows marks, 2 shows the whole project.</p>"
         f"<ul>{links}</ul><p>The answers are in answers.md, in this folder.</p>"

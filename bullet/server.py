@@ -28,11 +28,11 @@ from .gitio import Git, GitError
 from .model import Builder
 
 SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$")
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>PRism</title>
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Bullet</title>
 <body style="font:15px/1.6 -apple-system,sans-serif;background:#0b0c0e;color:#c9d1d9;max-width:680px;margin:60px auto;padding:0 20px">
 <style>a{{color:#56b4e9}} input{{font:inherit;background:#14171b;color:inherit;border:1px solid #343a43;border-radius:6px;padding:4px 8px;width:90px}}
 button{{font:inherit;background:#1b1f24;color:inherit;border:1px solid #343a43;border-radius:6px;padding:4px 10px}} li{{margin:10px 0}}</style>
-<h2 style="letter-spacing:.08em">PRism</h2>{body}</body></html>"""
+<h2 style="letter-spacing:.08em">Bullet</h2>{body}</body></html>"""
 
 
 def _build() -> str:
@@ -45,6 +45,9 @@ def _build() -> str:
 
 
 BUILD = _build()
+# files the page may ask for by name; today one, the library that draws the charts of a description
+STATIC = Path(os.environ.get("BULLET_STATIC") or Path(__file__).resolve().parent.parent / "static")
+STATIC_FILES = {"mermaid.min.js": "text/javascript"}
 
 
 def _token() -> str:
@@ -145,15 +148,15 @@ class App:
             seed = Path("/seed") / name  # in a container, a clone can be mounted here to save the first download
             self.repos[name] = Repo(name, source, str(seed) if seed.exists() else None, self.data / "mirrors" / f"{name}.git")
         else:
-            raise SystemExit(f"prism: {source!r} is neither a clone on this machine nor owner/name")
+            raise SystemExit(f"bullet: {source!r} is neither a clone on this machine nor owner/name")
 
     def _db(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.data / "prism.db")
+        return sqlite3.connect(self.data / "bullet.db")
 
     # -- GitHub ---------------------------------------------------------------
 
     def _api(self, path: str) -> dict | None:
-        request = urllib.request.Request(f"https://api.github.com{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "prism"})
+        request = urllib.request.Request(f"https://api.github.com{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "bullet"})
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
         try:
@@ -212,6 +215,22 @@ class App:
         cached.write_bytes(out)
         return out
 
+    @staticmethod
+    def _pull_facts(number: int, facts: dict) -> dict:
+        """What the page shows of a pull request: its title, who opened it, where it goes, its description."""
+        return {
+            "number": number,
+            "title": facts["title"],
+            "url": facts["html_url"],
+            "body": facts.get("body") or "",
+            "author": (facts.get("user") or {}).get("login", ""),
+            "state": "merged" if facts.get("merged_at") else facts.get("state", ""),
+            "base": (facts.get("base") or {}).get("ref", ""),
+            "branch": (facts.get("head") or {}).get("ref", ""),
+            "labels": [label["name"] for label in facts.get("labels") or []],
+            "opened": facts.get("created_at", ""),
+        }
+
     def pull(self, repo: Repo, number: int, fresh: bool) -> bytes:
         note = repo.refresh(self.token, number)
         facts = self._api(f"/repos/{repo.slug}/pulls/{number}") if repo.slug else None
@@ -220,7 +239,7 @@ class App:
             raise GitError(f"pull request {number} was not found" + (f" ({note})" if note else ". A private repo needs a GitHub token."))
         if facts:
             base = repo.commit(facts["base"]["sha"]) or repo.commit(facts["base"]["ref"])
-            pr = {"number": number, "title": facts["title"], "url": facts["html_url"]}
+            pr = self._pull_facts(number, facts)
         else:
             base = repo.commit(repo.default_branch())
             pr = {"number": number, "title": "", "url": f"https://github.com/{repo.slug}/pull/{number}" if repo.slug else ""}
@@ -271,6 +290,15 @@ class App:
                 return 204, "text/plain", b""
             if parts[0] == "api" and len(parts) == 3 and parts[1] == "view" and parts[2] in self.repos:
                 return self.view(method, parts[2], body)
+            if parts[0] == "static" and len(parts) == 2 and parts[1] in STATIC_FILES:
+                found = STATIC / parts[1]
+                return (200, STATIC_FILES[parts[1]], found.read_bytes()) if found.is_file() else (404, "text/plain", b"not here")
+            if parts[0] == "api" and len(parts) == 4 and parts[1] == "pull" and parts[2] in self.repos and parts[3].isdigit():
+                # a description is edited without a new commit, so the page asks for it again when it is opened
+                facts = self._api(f"/repos/{self.repos[parts[2]].slug}/pulls/{parts[3]}") if self.repos[parts[2]].slug else None
+                if not facts:
+                    return 502, "application/json", b"null"
+                return 200, "application/json", json.dumps(self._pull_facts(int(parts[3]), facts)).encode()
             if parts[0] == "api" and len(parts) == 3 and parts[1] == "growth" and parts[2] in self.repos:
                 with self.repos[parts[2]].lock:
                     self.repos[parts[2]].ensure(self.token)
@@ -318,7 +346,7 @@ def serve(sources: list[str], data: Path, host: str, port: int) -> None:
             self.send_response(status)
             self.send_header("Content-Type", f"{kind}; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "max-age=604800" if kind == "text/javascript" and status == 200 else "no-store")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -331,5 +359,5 @@ def serve(sources: list[str], data: Path, host: str, port: int) -> None:
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             print(f"{self.address_string()} {format % args}", flush=True)
 
-    print(f"PRism on http://{host}:{port}/  repos: {', '.join(app.repos) or 'none'}  token: {'yes' if app.token else 'no'}", flush=True)
+    print(f"Bullet on http://{host}:{port}/  repos: {', '.join(app.repos) or 'none'}  token: {'yes' if app.token else 'no'}", flush=True)
     ThreadingHTTPServer((host, port), Handler).serve_forever()

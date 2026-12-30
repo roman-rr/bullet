@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const [address, ...files] = process.argv.slice(2);
-const profile = mkdtempSync(join(tmpdir(), 'prism-drive-'));
+const profile = mkdtempSync(join(tmpdir(), 'bullet-drive-'));
 const port = 9300 + Math.floor(Math.random() * 500);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${process.env.SIZE || '1600,1000'}`, `--force-device-scale-factor=${process.env.DPR || 1}`, address,
@@ -35,7 +35,7 @@ try {
   const send = (method, params = {}) => new Promise((r) => (waiting.set(++id, r), ws.send(JSON.stringify({ id, method, params }))));
   const ready = async () => {
     for (let i = 0; i < 120; i++) {
-      const got = await send('Runtime.evaluate', { expression: 'Boolean(window.prism)' });
+      const got = await send('Runtime.evaluate', { expression: 'Boolean(window.bullet)' });
       if (got.result?.result?.value) return;
       await sleep(250);
     }

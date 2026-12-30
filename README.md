@@ -1,10 +1,10 @@
-# PRism
+# Bullet
 
-**Look at code through the prism of a picture.**
+**Your pull request in one shot.**
 
 Reduce the code review bottleneck: see it, don't read it.
 
-PRism turns a change into one picture. A column holds files in path order. A brick is a function,
+Bullet turns a change into one picture. A column holds files in path order. A brick is a function,
 a class, or the code between them, and its height is its number of lines. Positions come from paths
 and source order only, so the same code always gives the same picture, and before and after can be
 flipped in place.
@@ -17,10 +17,10 @@ TypeScript and JavaScript are read with tree-sitter (`pip install tree-sitter tr
 the Docker image has it). Without it those files are drawn as one block each.
 
 ```sh
-python3 -m prism <path to a git clone> <PR number>          # needs gh, signed in for that repo
-python3 -m prism <path to a git clone> <base>..<head>       # any two commits or branches
-python3 -m prism <clone> 123 --open                         # open the page when done
-python3 -m prism <clone> 123 --pr-only                      # leave the rest of the repo out
+python3 -m bullet <path to a git clone> <PR number>          # needs gh, signed in for that repo
+python3 -m bullet <path to a git clone> <base>..<head>       # any two commits or branches
+python3 -m bullet <clone> 123 --open                         # open the page when done
+python3 -m bullet <clone> 123 --pr-only                      # leave the rest of the repo out
 ```
 
 It writes one self-contained HTML file to `local/out/` and reads the repo through git objects only:
@@ -28,7 +28,7 @@ no checkout, nothing written into the repo. No model is called.
 
 ## Serve
 
-Instead of writing files, PRism can answer by address:
+Instead of writing files, Bullet can answer by address:
 
 | Address | Picture |
 |---|---|
@@ -36,23 +36,23 @@ Instead of writing files, PRism can answer by address:
 | `/<repo>/compare/<base>..<head>` | any two commits or branches |
 | `/<repo>` | the whole repo as it stands |
 
-Several repos: `PRISM_REPOS=<owner>/<a>,<owner>/<b>`, or `--repo` more than once.
+Several repos: `BULLET_REPOS=<owner>/<a>,<owner>/<b>`, or `--repo` more than once.
 
 On this machine:
 
 ```sh
-python3 -m prism serve --repo <path to a clone>        # then open http://127.0.0.1:8642/
+python3 -m bullet serve --repo <path to a clone>        # then open http://127.0.0.1:8642/
 ```
 
 In a container:
 
 ```sh
-docker build -t prism .
-docker run -d --name prism -p 127.0.0.1:8642:8642 \
-  -e PRISM_REPOS=<owner>/<name> \
+docker build -t bullet .
+docker run -d --name bullet -p 127.0.0.1:8642:8642 \
+  -e BULLET_REPOS=<owner>/<name> \
   -e GITHUB_TOKEN=<a token that can read the repo> \
   -v <path to a clone>:/seed/<name>:ro \
-  -v prism-data:/data prism
+  -v bullet-data:/data bullet
 ```
 
 - The server never writes to a clone it is given. It keeps its own bare copy under the data folder and fetches into that.
@@ -61,6 +61,8 @@ docker run -d --name prism -p 127.0.0.1:8642:8642 \
 - Pictures are cached by the two commits they show. `?fresh=1` draws one again.
 - The saved view of a repo (where you put each package) is kept on the server in SQLite, so it is the same in every browser.
 - There is no sign-in. Keep the port on 127.0.0.1.
+- Charts written in a pull request's description (mermaid) are drawn in the Description panel. The Docker image carries
+  the library. Outside Docker, put `mermaid.min.js` into `static/` beside the `bullet/` folder; without it a chart stays as text.
 
 ## What the picture shows
 
@@ -75,7 +77,8 @@ docker run -d --name prism -p 127.0.0.1:8642:8642 \
 | Lines over the top | Imports between packages that the change added or removed |
 
 Keys: `B` flips before and after, `C` turns colours off, `1` and `2` switch between the change and
-the whole repo, `M` shows marks (sensitive paths, tests, copies), `?` lists the rest.
+the whole repo, `M` shows marks (sensitive paths, tests, copies), `E` opens the pull request's
+description beside the picture, `?` lists the rest.
 
 ## How the repo grew
 
@@ -96,7 +99,7 @@ So a file split into a package shows as moves, not as one delete and many adds.
 
 ## Layout
 
-- `prism/gitio.py` reads git; `pycode.py` reads one Python file; `model.py` matches and builds the model.
+- `bullet/gitio.py` reads git; `pycode.py` reads one Python file; `model.py` matches and builds the model.
 - `conventions.py` reads kinds of file, packages and sensitive paths from names and extensions.
 - `layout.py` places everything; `render.py` and `viewer/` write and draw the page.
 - `server.py` answers by address and keeps the saved views; `authors.py` reads who wrote what; `aisigns.py` finds code that meets a model.
@@ -108,3 +111,9 @@ So a file split into a package shows as moves, not as one delete and many adds.
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## Licence
+
+Source available under the [Functional Source License, FSL-1.1-ALv2](LICENSE.md). You may read it, run it, change it
+and host it for yourself or your company, free. You may not sell it or offer it to others as a competing product.
+Each version becomes Apache 2.0 two years after it is published. Other people's work in it: [NOTICE.md](NOTICE.md).

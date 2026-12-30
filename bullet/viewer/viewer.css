@@ -112,3 +112,26 @@ aside { position: fixed; top: 46px; bottom: 10px; background: rgba(20, 23, 27, .
 #growth #g-people i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
 #growth canvas { display: block; width: 100%; height: 96px; margin-top: 6px; cursor: ew-resize; }
 canvas#swarm { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 3; pointer-events: none; }
+#detail .md { padding: 10px 14px 18px; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+#detail .md h4 { margin: 14px 0 4px; font-size: 13.5px; color: var(--text); }
+#detail .md h4.big { font-size: 15px; }
+#detail .md p { margin: 6px 0; }
+#detail .md .li { display: flex; gap: 7px; margin: 2px 0; }
+#detail .md .li > i { flex: none; min-width: 14px; font-style: normal; color: var(--dim); text-align: right; }
+#detail .md code { font: 11.5px ui-monospace, Menlo, monospace; background: #20252c; border-radius: 3px; padding: 1px 4px; }
+#detail .md pre { margin: 8px 0; padding: 8px 10px; background: #111418; border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; white-space: pre; }
+#detail .md pre code { background: none; padding: 0; }
+#detail .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--dim); }
+#detail .md table { border-collapse: collapse; margin: 8px 0; font-size: 12px; display: block; overflow-x: auto; }
+#detail .md th, #detail .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+#detail .md a { color: var(--added); }
+#detail .md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+#detail .chip { border: 1px solid var(--line); border-radius: 9px; padding: 0 7px; }
+#summary .said { color: var(--dim); cursor: pointer; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+#summary .said:hover { color: var(--text); }
+#detail .md .chart { margin: 8px 0; padding: 10px; background: #111418; border: 1px solid var(--line); border-radius: 6px; overflow-x: auto;
+  --mermaid-background: #111418; --mermaid-mainBkg: #1d2330; --mermaid-nodeBorder: #6d97f7; --mermaid-nodeTextColor: #e6edf3;
+  --mermaid-lineColor: #aab3be; --mermaid-fontSize: 13px; --mermaid-fontFamily: -apple-system, system-ui, sans-serif; --mermaid-dropShadow: none; }
+#detail .md .chart pre { margin: 0; border: 0; padding: 0; background: none; }
+#detail .md .chart svg { display: block; }
+#detail.wide { width: min(1180px, 70vw); }

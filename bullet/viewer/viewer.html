@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PRism · __TITLE__</title>
+<title>Bullet · __TITLE__</title>
 <style>/*__CSS__*/</style>
 </head>
 <body>
 <canvas id="scene"></canvas>
 <canvas id="swarm" hidden></canvas>
 <header id="bar">
-  <b id="brand">PRism</b>
+  <b id="brand">Bullet</b>
   <span id="what"></span>
+  <button id="b-desc" title="What the pull request says it does: its description (E)" hidden>Description</button>
   <span class="grow"></span>
   <label class="rng" title="How deep to look: packages, files, functions, lines (left and right arrows)">Depth
     <input id="r-depth" type="range" min="1" max="4" step="1" value="3"><span id="depth-name"></span></label>
@@ -82,6 +83,7 @@
     <tr><td>D</td><td>a colour for each top folder</td></tr>
     <tr><td>Rearrange by</td><td>move the blocks of the view into parts: by importance, owner, or models and agents. Undo takes it back</td></tr>
     <tr><td>T</td><td>how the repo grew: ← and → step through its main line, Shift for ten steps, space plays</td></tr>
+    <tr><td>E</td><td>the pull request's description</td></tr>
     <tr><td>B</td><td>flip before and after</td></tr>
     <tr><td>C</td><td>colours on and off</td></tr>
     <tr><td>I</td><td>import lines</td></tr>

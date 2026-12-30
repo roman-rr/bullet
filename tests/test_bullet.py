@@ -9,10 +9,10 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from prism import conventions, growth, layout, render, tscode
-from prism.conventions import Config
-from prism.gitio import Git
-from prism.model import Builder, union_rows
+from bullet import conventions, growth, layout, render, tscode
+from bullet.conventions import Config
+from bullet.gitio import Git
+from bullet.model import Builder, union_rows
 
 
 def _body(name: str, lines: int) -> str:
@@ -312,7 +312,7 @@ class Growth(unittest.TestCase):
 
 class Served(unittest.TestCase):
     def test_a_picture_is_served_by_address_and_the_saved_view_is_kept(self):
-        from prism.server import App
+        from bullet.server import App
 
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "shop").mkdir()

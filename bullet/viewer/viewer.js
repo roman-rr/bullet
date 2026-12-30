@@ -53,7 +53,12 @@
 
   // What the reader marked as reviewed: path -> the file's content name at that time. A file that changes
   // again after it was marked is unmarked by that alone. Kept in this browser, one record per pull request.
-  const REVIEW = `prism:review:${M.repo}:${M.pr ? '#' + M.pr.number : M.base.slice(0, 12) + '..' + M.head.slice(0, 12)}`;
+  // what a browser kept under the tool's first name (review marks, the panel's folds) moves to the new one, once
+  for (const key of Object.keys(localStorage)) {
+    const now = key.replace(/^prism:/, 'bullet:');
+    if (now !== key && localStorage.getItem(now) === null) localStorage.setItem(now, localStorage.getItem(key));
+  }
+  const REVIEW = `bullet:review:${M.repo}:${M.pr ? '#' + M.pr.number : M.base.slice(0, 12) + '..' + M.head.slice(0, 12)}`;
   let review = {};
   try {
     review = JSON.parse(localStorage.getItem(REVIEW) || '{}') || {};
@@ -134,7 +139,7 @@
 
   // ---------------------------------------------------------------- arrangement
 
-  const STORE = 'prism:view:' + M.repo; // the one saved view of the whole repo: where each package stands, and its notes
+  const STORE = 'bullet:view:' + M.repo; // the one saved view of the whole repo: where each package stands, and its notes
   const BELOW = K.TITLE + 50; // from the bottom of one area to the top of the one under it: room for a name
   const layouts = Object.values(D.layouts);
   // one colour per top folder, for its name and for the frame of its packages. A folder keeps its colour
@@ -1509,7 +1514,7 @@
   }
 
   function target(x0, y0, x1, y1, pad) {
-    const leftPad = $('summary').hidden ? 20 : 280, topPad = 52, right = $('detail').hidden ? 20 : Math.min(580, W * 0.46);
+    const leftPad = $('summary').hidden ? 20 : 280, topPad = 52, right = $('detail').hidden ? 20 : $('detail').offsetWidth + 20;
     const w = Math.max(50, W - leftPad - right), h = Math.max(50, Hh - topPad - 50);
     const s = Math.min(w / (x1 - x0 + 2 * pad), h / (y1 - y0 + 2 * pad), 14);
     return { s, x: x0 - pad - (leftPad + (w - (x1 - x0 + 2 * pad) * s) / 2) / s, y: y0 - pad - (topPad + (h - (y1 - y0 + 2 * pad) * s) / 2) / s };
@@ -1675,10 +1680,176 @@
     return node;
   }
 
+  // -- what the pull request says of itself ---------------------------------------------------------
+
+  function inline(into, text) {
+    // code, bold, links, bare addresses and emphasis inside one line; everything else is plain text
+    const mark = /(`[^`]+`)|(\*\*[^*]+\*\*)|(!?\[[^\]]+\]\([^)\s]+\))|(https?:\/\/[^\s)>\]]+)|(\*[^*\s][^*]*\*)/g;
+    let at = 0;
+    for (let m; (m = mark.exec(text)); at = mark.lastIndex) {
+      if (m.index > at) into.append(text.slice(at, m.index));
+      const t = m[0];
+      if (m[1]) into.append(el('code', '', t.slice(1, -1)));
+      else if (m[2]) into.append(el('b', '', t.slice(2, -2)));
+      else if (m[5]) into.append(el('em', '', t.slice(1, -1)));
+      else {
+        const parts = m[3] ? /^!?\[([^\]]+)\]\(([^)\s]+)\)$/.exec(t) : [t, t, t], link = el('a', '', parts[1]);
+        if (/^https?:\/\//.test(parts[2])) (link.href = parts[2]), (link.target = '_blank'), (link.rel = 'noopener');
+        into.append(link);
+      }
+    }
+    if (at < text.length) into.append(text.slice(at));
+    return into;
+  }
+
+  function markdown(text) {
+    // the description as GitHub would show it, near enough to read: built node by node, never as HTML
+    const out = el('div', 'md'), lines = text.replace(/<!--[\s\S]*?-->/g, '').replace(/\r/g, '').split('\n');
+    const plain = (line) => line.replace(/<\/?[a-zA-Z][^>]*>/g, '');
+    let para = [];
+    const flush = () => {
+      if (para.length) out.append(inline(el('p'), para.join(' ')));
+      para = [];
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i], bare = plain(line).trim();
+      if (/^\s*```/.test(line)) {
+        flush();
+        const code = [], kind = line.trim().slice(3).trim().toLowerCase();
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+        const pre = el('pre');
+        pre.append(el('code', '', code.join('\n')));
+        if (kind === 'mermaid') {
+          // a chart: its text stays until the drawing is ready, and for good where it cannot be drawn
+          const chart = el('div', 'chart');
+          chart.dataset.src = code.join('\n');
+          chart.append(pre);
+          out.append(chart);
+        } else out.append(pre);
+      } else if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || '')) {
+        flush();
+        const table = el('table'), cells = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        const head = el('tr');
+        for (const c of cells(line)) head.append(inline(el('th'), c));
+        table.append(head);
+        for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) {
+          const tr = el('tr');
+          for (const c of cells(lines[i])) tr.append(inline(el('td'), plain(c)));
+          table.append(tr);
+        }
+        i--;
+        out.append(table);
+      } else if (/^#{1,6}\s/.test(bare)) {
+        flush();
+        out.append(inline(el('h4', bare.startsWith('# ') || bare.startsWith('## ') ? 'big' : ''), bare.replace(/^#+\s+/, '')));
+      } else if (/^(-{3,}|\*{3,}|_{3,})$/.test(bare)) {
+        flush();
+        out.append(el('hr'));
+      } else if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+        flush();
+        const m = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/.exec(line), row = el('div', 'li');
+        row.style.marginLeft = `${Math.min(4, Math.floor(m[1].replace(/\t/g, '  ').length / 2)) * 14}px`;
+        row.append(el('i', '', m[3] ? (/x/i.test(m[3]) ? '☑' : '☐') : /\d/.test(m[2]) ? m[2] : '•'), inline(el('span'), plain(m[4])));
+        out.append(row);
+      } else if (/^\s*>/.test(line)) {
+        flush();
+        out.append(inline(el('blockquote'), plain(line.replace(/^\s*>\s?/, ''))));
+      } else if (!bare) flush();
+      else para.push(bare);
+    }
+    flush();
+    return out;
+  }
+
+  let charting = null, charts = 0;
+
+  function drawCharts(root) {
+    // the charts of a description, drawn by mermaid from the server's own copy; without it they stay as text
+    const boxes = [...root.querySelectorAll('.chart')];
+    if (!boxes.length || !M.api) return;
+    charting =
+      charting ||
+      new Promise((ready, failed) => {
+        const lib = document.createElement('script');
+        lib.src = '/static/mermaid.min.js?v=13';
+        lib.onload = () => (window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' }), ready(window.mermaid));
+        lib.onerror = failed;
+        document.head.append(lib);
+      });
+    charting
+      .then(async (mermaid) => {
+        for (const box of boxes) {
+          if (!(await mermaid.parse(box.dataset.src, { suppressErrors: true }))) continue;
+          const drawn = await mermaid.render(`chart-${++charts}`, box.dataset.src);
+          box.innerHTML = drawn.svg; // mermaid's own output, made with its strict setting
+          const svg = box.querySelector('svg'), view = svg && svg.viewBox.baseVal;
+          if (!view || !view.width) continue;
+          // shrunk a little to fit the panel; a chart that would become too small to read keeps its size and scrolls sideways
+          const room = box.clientWidth - 22, scale = view.width > room && room / view.width >= 0.75 ? room / view.width : 1;
+          svg.setAttribute('width', view.width * scale);
+          svg.setAttribute('height', view.height * scale);
+          svg.style.maxWidth = 'none';
+        }
+      })
+      .catch(() => {});
+  }
+
+  function showDescription(on) {
+    const box = $('detail'), pr = M.pr;
+    if (!on || !pr) return select(null);
+    sel = null;
+    box.hidden = false;
+    box.dataset.said = '1';
+    box.classList.toggle('wide', localStorage.getItem('bullet:said-wide') === '1');
+    const fill = (facts) => {
+      box.replaceChildren();
+      const head = el('header'), close = el('button', 'x', '×'), wider = el('button', 'x', box.classList.contains('wide') ? '⇥' : '⇤'), line = el('div', 'facts');
+      close.onclick = () => select(null);
+      wider.title = 'Make this panel wider or narrower';
+      wider.style.marginRight = '6px';
+      wider.onclick = () => {
+        localStorage.setItem('bullet:said-wide', box.classList.toggle('wide') ? '1' : '');
+        wider.textContent = box.classList.contains('wide') ? '⇥' : '⇤';
+        drawCharts(box);
+        fit();
+      };
+      head.append(wider);
+      const when = facts.opened ? new Date(facts.opened).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+      head.append(close, el('h3', '', `#${facts.number} ${facts.title}`), el('div', 'path', [facts.author, facts.state, facts.base && `${facts.base} ← ${facts.branch}`, when && `opened ${when}`].filter(Boolean).join(' · ')));
+      for (const name of facts.labels || []) line.append(el('span', 'chip', name));
+      if (facts.url) {
+        const link = el('a', '', 'Open on GitHub ↗');
+        link.href = facts.url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        line.append(link);
+      }
+      head.append(line);
+      const body = facts.body && facts.body.trim() ? markdown(facts.body) : el('div', 'md', 'This pull request has no description.');
+      box.append(head, body);
+      drawCharts(body);
+    };
+    fill(pr);
+    fit(); // the picture moves aside, so the description covers none of it
+    // a description is edited without a new commit: on a served page, ask for it as it is now
+    if (M.api) {
+      fetch(M.api.replace('/api/view/', '/api/pull/') + '/' + pr.number)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((fresh) => {
+          if (fresh && box.dataset.said === '1' && !box.hidden && (fresh.body !== pr.body || fresh.title !== pr.title || fresh.state !== pr.state)) Object.assign(pr, fresh), fill(pr);
+        })
+        .catch(() => {});
+    }
+    dirty = true;
+  }
+
   function showDetail(p) {
-    const box = $('detail');
+    const box = $('detail'), said = box.dataset.said === '1';
+    delete box.dataset.said;
+    box.classList.remove('wide');
     if (!p || !p.f) {
       box.hidden = true;
+      if (said) fit(); // the picture takes back the room the description had
       return;
     }
     const f = p.f, b = p.b;
@@ -1757,7 +1928,7 @@
 
   // ---------------------------------------------------------------- panels
 
-  const PANEL = 'prism:panel';
+  const PANEL = 'bullet:panel';
   function folds() {
     try {
       return JSON.parse(localStorage.getItem(PANEL) || '{}') || {};
@@ -1857,6 +2028,13 @@
       row('at commit', M.head.slice(0, 8));
     }
     if (touched.length) box.append(el('h4', '', 'The change'));
+    if (M.pr && M.pr.body && M.pr.body.trim()) {
+      // how the description starts; a click opens all of it
+      const said = el('div', 'said', M.pr.body.replace(/<!--[\s\S]*?-->/g, '').replace(/[#*`>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 260));
+      said.title = 'The description of the pull request. Click to read it all (E)';
+      said.onclick = () => showDescription(true);
+      box.append(said);
+    }
     if (touched.length) row('files', touched.length);
     const parts = [count.A && `${count.A} new`, count.M && `${count.M} changed`, count.D && `${count.D} deleted`, count.R && `${count.R} renamed`].filter(Boolean);
     if (touched.length) {
@@ -2261,6 +2439,7 @@
     else if (k === 'a') (S.authors = !S.authors), (S.only = -1), sync();
     else if (k === 'g') (S.ai = !S.ai), sync();
     else if (k === 't' && M.api) toggleGrowth(!S.growth);
+    else if (k === 'e' && M.pr) showDescription($('detail').dataset.said !== '1' || $('detail').hidden);
     else if (k === 'd') (S.folders = !S.folders), sync();
     else if (k === 's') showSummary($('summary').hidden);
     else if (k === 'n') step(1);
@@ -2337,6 +2516,8 @@
     link.target = '_blank';
     link.rel = 'noopener';
     what.append(link);
+    $('b-desc').hidden = false;
+    $('b-desc').onclick = () => showDescription($('detail').dataset.said !== '1' || $('detail').hidden);
   } else what.append(M.base === M.head ? `at ${M.head.slice(0, 8)}` : `${M.base.slice(0, 8)}..${M.head.slice(0, 8)}`);
   function fromAddress() {
     // #view=repo&mode=before&colours=0&at=path/to/file.py::name&zoom=3&sel=1 opens the page in that state
@@ -2366,6 +2547,7 @@
       }
     } else if (h.has('zoom')) zoomAt(W / 2, Hh / 2, Number(h.get('zoom')));
     if (h.has('swarm')) swarmSet(Number(h.get('swarm')) || 5);
+    if (h.get('said') === '1') showDescription(true);
     if (h.get('growth') === '1' && M.api) toggleGrowth(true).then(() => h.has('step') && setStep(Number(h.get('step')) - 1));
     sync();
   }
@@ -2378,5 +2560,5 @@
   fromAddress();
   window.addEventListener('hashchange', fromAddress);
   requestAnimationFrame(frame);
-  window.prism = { state: S, cam, data: D, focus, setView, setMode, fit, agents: () => (swarm ? swarm.agents.map((g) => g.label) : []) };
+  window.bullet = { state: S, cam, data: D, focus, setView, setMode, fit, agents: () => (swarm ? swarm.agents.map((g) => g.label) : []) };
 })();

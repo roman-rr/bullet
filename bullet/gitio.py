@@ -140,11 +140,20 @@ class Git:
 
 
 def pull_request(repo: str, number: int) -> dict:
-    """Ask GitHub for a PR's commits and title. Read-only."""
-    fields = "number,title,url,baseRefOid,headRefOid,mergeCommit,state"
+    """Ask GitHub for a PR's commits, title and description. Read-only."""
+    fields = "number,title,url,baseRefOid,headRefOid,mergeCommit,state,body,author,labels,baseRefName,headRefName,createdAt"
     done = subprocess.run(
         ["gh", "pr", "view", str(number), "--json", fields], cwd=repo, capture_output=True, text=True
     )
     if done.returncode != 0:
         raise GitError(f"gh pr view {number}: {done.stderr.strip()}")
-    return json.loads(done.stdout)
+    found = json.loads(done.stdout)
+    found.update(
+        author=(found.get("author") or {}).get("login", ""),
+        labels=[label["name"] for label in found.get("labels") or []],
+        state=found.get("state", "").lower(),
+        base=found.pop("baseRefName", ""),
+        branch=found.pop("headRefName", ""),
+        opened=found.pop("createdAt", ""),
+    )
+    return found
