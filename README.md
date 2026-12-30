@@ -2,7 +2,21 @@
 
 **The silver bullet for code reviews.**
 
+![Silver bullets launch, become trains, and arrive in Bullet: a pull request as one picture](assets/bullet.webp)
+
+<sub>The last part is the real tool on a real pull request, [Flask #5812](https://github.com/pallets/flask/pull/5812). The working agents are a demo scene: press Option+Shift+A (Alt+Shift+A) to see it.
+🔊 [Watch the film with sound](assets/bullet-film.mp4).</sub>
+
 It removes the pull request bottleneck with a visual layer: see the whole change before you read a line.
+
+**Ship faster. Fast-forward your deployments.**
+
+- ⚡ **70 files in one look.** The whole pull request on one screen, in seconds.
+- 🎯 **Know where to look first.** Big changes look big. Small ones stay small.
+- 🔀 **Moved code is not new code.** Bullet shows what only changed places, so you don't read it twice.
+- ✅ **Never lose your place.** Mark what you've seen, it fades, and the bar fills up.
+- 🔒 **No AI, no guessing, no upload.** The same code always gives the same picture, on your own machine.
+- 🚀 **The goal: ship 20× faster.** Time your next review with and without Bullet, and tell us what you got.
 
 ⭐ **If Bullet saves you a review, please star it. It helps us grow.**
 
