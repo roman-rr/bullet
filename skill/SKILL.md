@@ -13,7 +13,32 @@ It reads Python, TypeScript and JavaScript into functions. A file in any other l
 
 ## Before anything
 
-It needs Docker running, `git`, and `gh` signed in (`gh auth status`). If one is missing, say which and stop.
+Check all of these at once, then help with whatever is missing, one thing at a time. Do not stop at an error.
+
+```sh
+docker info >/dev/null 2>&1 && echo "docker ok" || echo "docker missing or not running"
+git --version; gh --version | head -1; gh auth status
+```
+
+| Missing | macOS | Windows | Linux |
+|---|---|---|---|
+| Docker | [Docker Desktop](https://www.docker.com/products/docker-desktop/), then open it once | the same | [docs.docker.com/engine/install](https://docs.docker.com/engine/install/) |
+| `git` | `brew install git` | `winget install Git.Git` | the system's package manager |
+| `gh` | `brew install gh` | `winget install GitHub.cli` | [cli.github.com](https://cli.github.com) |
+
+Ask before installing anything. On Windows, run the commands of this guide in Git Bash or WSL.
+
+**Signing in to GitHub.** The user does this in a terminal window of their own, because it waits for them:
+
+```sh
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+Tell them what will happen: it shows a one-time code, they press Enter, the browser opens, they type the code in and
+press Authorize. Then check it yourself with `gh auth status`. If their company's repos do not show up later, run
+`gh auth refresh --hostname github.com` the same way and press Authorize beside the company's name.
+
+A user who only wants to look at public repos can skip the sign-in.
 
 ## 1. Is it already running?
 
@@ -33,14 +58,18 @@ docker build -t bullet ~/.bullet/src
 
 ## 3. Choose the repos, and start
 
-Bullet reads **only the repos it is given**, never the whole computer and never the whole GitHub account. Show the
-user what they can choose from, newest first, and let them pick one or a few:
+Bullet reads **only the repos it is given**, never the whole computer and never the whole GitHub account. List what
+the user has in the languages Bullet reads best, the most recently worked on first:
 
 ```sh
-gh api 'user/repos?sort=pushed&per_page=30' --jq '.[].full_name'    # their own, and those of their teams
+gh api 'user/repos?sort=pushed&per_page=50' \
+  --jq '.[] | select(.language=="Python" or .language=="TypeScript" or .language=="JavaScript") | "\(.full_name)  \(.language)"'
 ```
 
-Any public repo works too, even one that is not theirs.
+**Recommend one**, do not only show the list: the first with a pull request worth looking at (step 5 says how to find
+it). Say why in one line, and let the user choose another or add more. Any public repo works too.
+
+Nothing suitable, or not signed in? Recommend `pallets/flask`, a well-known public project.
 
 Then ask how it may sign in, before running the next command:
 
@@ -68,6 +97,8 @@ take a minute or more; it happens once. Tell the user that this is what is runni
 curl -s -o /dev/null -w '%{http_code}\n' --max-time 600 http://127.0.0.1:8642/<name>      # 200: ready
 ```
 
+Anything but 200 is usually a broken download: run the same line once more before looking for another cause.
+
 - **A large repo they have cloned:** add `-v <path to the clone>:/seed/<name>:ro` for a faster first start.
 - **A repo that is only on this computer:** add `-v <path>:/work/<name>:ro` and put `/work/<name>` in `BULLET_REPOS`.
   It has no pull requests; open two branches with `/compare/`.
@@ -86,15 +117,28 @@ A folder given this way is only read.
 `<name>` is the repo's name without its owner. Open it with `open` on macOS, `xdg-open` on Linux, `start` on
 Windows. The first picture of a large repo takes some seconds; after that it is kept.
 
-**After an install, finish with links the user can click**, not with instructions: the whole repo, and its latest
-pull requests, each as `http://127.0.0.1:8642/<name>/pull/<number>` with its title. Open the first one for them.
+## 5. After an install: the first look
+
+Do not open the newest pull request blindly: a one-line fix shows nothing. Find one of a good size, 10 to 80 files:
 
 ```sh
-gh pr list --repo <owner>/<name> --state all --limit 5 --json number,title --jq '.[] | "\(.number)  \(.title)"'
+gh pr list --repo <owner>/<name> --state all --limit 40 --json number,title,changedFiles,state \
+  --jq '[.[] | select(.changedFiles >= 10 and .changedFiles <= 80)][:3][] | "\(.number)  \(.changedFiles) files  \(.state)  \(.title)"'
 ```
 
-Worth telling the user once: `?` lists the keys, `E` opens the pull request's description, a right click marks
-a file or a package as reviewed, `T` shows how the repo grew.
+Prefer an open one: the user may have to review it anyway. None that size? Take the largest there is. For
+`pallets/flask` open number 5812: two central parts of the project merged into one, across 36 files.
+
+Open it for the user, then give the links, not instructions: that pull request, one or two others with their titles,
+and the whole repo. Say what to try, in this order and no longer than this:
+
+1. Look at the whole picture first: which packages lit up, and how much of each.
+2. Drag the **Depth** slider: packages, files, functions, lines.
+3. Click a block to read its code. Press `E` for what the author says the change does.
+4. Right click what you have checked and mark it reviewed. It fades, and the bar at the bottom right fills.
+5. Press `T` to see how the repo grew, and who built which part.
+
+`?` lists every key.
 
 ## Rules
 
